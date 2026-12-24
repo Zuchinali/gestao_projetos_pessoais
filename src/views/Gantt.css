@@ -61,6 +61,8 @@
 /* Apertado (toque e clique). Depois de .done, para valer sobre ela. */
 .gantt-open:active, .gantt-toggle:active { color: var(--accent); transition-duration: 0s; }
 .gantt-late { display: flex; align-items: center; gap: 4px; margin-left: auto; color: var(--danger); font: 400 12px/1 var(--font-mono); }
+/* Tarefa ainda não gravada: nome e barra esmaecidos (o estilo de todo botão desligado) e a palavra ao lado, legível. */
+.gantt-sending { flex: none; align-self: center; padding-right: 12px; color: var(--ink-dim); font: 400 12px/1 var(--font-mono); }
 
 .gantt-group > .gantt-name { font-family: var(--font-mono); }
 .gantt-toggle { gap: 6px; padding-left: 8px; }
@@ -79,6 +81,15 @@
 .gantt-bar:active { transition-duration: 0s; }
 @media (hover: hover) { .gantt-bar:hover { border-color: var(--accent); } }
 .gantt-bar.done { border-style: dashed; background: var(--bg); color: var(--ink-dim); }
+/* Marco (só prazo): um losango no dia, com a mesma largura em todo zoom. O botão é a caixa em volta dele. */
+.gantt-bar.milestone { justify-content: center; border: 0; background: none; }
+.gantt-diamond { width: 11px; height: 11px; border: 1px solid var(--c); background: color-mix(in srgb, var(--c) 24%, var(--bg)); rotate: 45deg; transition: border-color var(--ease); }
+.gantt-bar.done > .gantt-diamond { border-style: dashed; background: var(--bg); }
+.gantt-bar:active > .gantt-diamond, .gantt-bar.dragging > .gantt-diamond { border-color: var(--accent); }
+@media (hover: hover) { .gantt-bar:hover > .gantt-diamond { border-color: var(--accent); } }
+/* O toque longo pega a barra: sem o menu de "copiar" do iOS no meio. */
+.gantt-bar { -webkit-touch-callout: none; }
+.gantt-bar:disabled { pointer-events: none; }
 /* A área de clique ocupa a altura toda da linha, inclusive no toque. */
 .gantt-bar::before { content: ''; position: absolute; inset: -6px 0; }
 .gantt-bar.tiny { padding: 0; }
@@ -102,12 +113,21 @@
 .gantt-bar.tiny .gantt-edge[data-edge='end'] { right: -8px; }
 .gantt-edge::after { content: ''; position: absolute; inset: 11px 3px; border-radius: 1px; background: currentColor; opacity: 0; transition: opacity var(--ease); }
 @media (hover: hover) { .gantt-bar:not(.tiny):hover .gantt-edge::after { opacity: 0.7; } }
-@media (pointer: coarse) { .gantt-edge { display: none; } .gantt-bar { cursor: pointer; } }
+/* No toque (toque longo) não há hover: as pontas são mais largas, até 30% da barra para sobrar meio, e o traço delas
+   fica sempre à vista. Barra estreita só se move: para esticar, aumente o zoom ou abra a tarefa. */
+@media (pointer: coarse) {
+  .gantt-bar { cursor: pointer; }
+  .gantt-edge { width: min(14px, 30%); }
+  .gantt-bar.tiny .gantt-edge { display: none; }
+  .gantt-edge::after { inset: 11px auto 11px 3px; width: 2px; opacity: 0.5; }
+  .gantt-edge[data-edge='end']::after { inset: 11px 3px 11px auto; }
+}
 
 .gantt-aside { position: absolute; max-width: 280px; padding-left: 8px; overflow: hidden; color: var(--ink); font: 400 12px/1.5 var(--font-mono); text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
-.gantt-aside.done { color: var(--ink-dim); }
+.gantt-aside.done, .gantt-aside.pending { color: var(--ink-dim); }
 
-.gantt-far { display: inline-flex; align-items: center; gap: 4px; position: sticky; left: calc(var(--names) + 8px); min-height: 26px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: var(--radius); background: var(--bg); color: var(--ink-dim); font: 400 12px/1.3 var(--font-mono); }
+/* A seta da borda: a barra desta linha está fora da tela (ou além da faixa desenhada) para aquele lado. */
+.gantt-far { display: inline-flex; align-items: center; gap: 4px; position: sticky; left: calc(var(--names) + 8px); height: calc(100% - 8px); padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: var(--radius); background: var(--bg); color: var(--ink-dim); font: 400 12px/1.3 var(--font-mono); white-space: nowrap; transition: border-color var(--ease), color var(--ease); }
 .gantt-far.after { left: auto; right: 8px; margin-left: auto; }
 
 .gantt-schedule { position: sticky; left: calc(var(--names) + 8px); z-index: 1; display: inline-flex; align-items: center; gap: 5px; height: calc(100% - 8px); padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink-dim); font: 400 12px/1.3 var(--font-mono); transition: border-color var(--ease), color var(--ease); }
@@ -120,18 +140,18 @@
 .gantt-tip.end { justify-content: flex-end; }
 .gantt-tip > span { position: sticky; left: calc(var(--names) + 8px); right: 8px; flex: none; padding: 2px 8px; border-radius: var(--radius); background: var(--ink); color: var(--bg); font: 600 12px/1.5 var(--font-mono); white-space: nowrap; }
 
-/* Tela estreita ou baixa: os controles ficam numa linha só, e a legenda rola de lado no espaço que sobra. */
+/* Tela estreita ou baixa: os controles ficam numa linha só, que rola de lado inteira; a legenda vai por último. */
 @media (max-width: 760px), (orientation: landscape) and (max-height: 480px) {
-  .gantt-legend { flex-wrap: nowrap; overflow-x: auto; }
-  .gantt-legend li { flex: none; }
+  .gantt-tools { overflow-x: auto; }
+  .gantt-tools > * { flex: none; }
+  .gantt-legend { flex-wrap: nowrap; }
 }
 @media (max-width: 760px) {
   .gantt { --names: 130px; }
   .gantt-tools { gap: 8px; padding: 8px; }
-  /* A legenda vai até a borda da tela, como a grade. */
-  .gantt-legend { margin-right: -8px; padding-right: 8px; }
   /* Sem lugar para a palavra: fica o ícone, e ela só para o leitor de tela. */
-  .gantt-late > span { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
+  .gantt-late > span, .gantt-tool > span, .gantt-sending { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .gantt-tools .gantt-tool { justify-content: center; min-width: var(--tap); padding: 0; }
   .gantt-open { gap: 6px; padding: 0 8px; font-size: 12px; }
   .gantt-corner { padding-left: 8px; }
 }
@@ -139,5 +159,5 @@
 @media (orientation: landscape) and (max-height: 480px) {
   .gantt { --row: 30px; --cell: 22px; }
   .gantt-tools { padding-block: 4px; }
-  .gantt-schedule { height: calc(100% - 4px); }
+  .gantt-schedule, .gantt-far { height: calc(100% - 4px); }
 }

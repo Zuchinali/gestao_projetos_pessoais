@@ -29,6 +29,8 @@ export type Task = {
   subtasks: Subtask[]
   position: number
   created_at: string
+  /** Quando entrou numa coluna concluída (ISO); null fora delas. Só o servidor grava. */
+  done_at: string | null
 }
 
 export type DocMeta = { id: number; space_id: number; title: string; updated_at: string; rev: number }

@@ -74,7 +74,7 @@
 /* Altura mínima confortável já ao abrir. */
 .tp-desc-edit::after { min-height: 140px; }
 .tp-desc-empty { width: 100%; min-height: 72px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius); background: none; color: var(--ink-dim); text-align: left; vertical-align: top; }
-.tp-foot { padding-top: 12px; border-top: 1px dashed var(--line); color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); }
+.tp-foot { display: flex; flex-wrap: wrap; gap: 0 20px; padding-top: 12px; border-top: 1px dashed var(--line); color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); }
 /* Menos de 16px faria o iOS dar zoom ao focar. */
 @media (pointer: coarse) { .tp-desc-edit { font-size: 16px; } }
 

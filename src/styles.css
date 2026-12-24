@@ -252,6 +252,35 @@ textarea.input { resize: vertical; line-height: 1.5; }
 @media (hover: hover) { .icon-grid button:hover { border-color: var(--accent); color: var(--accent); } }
 .icon-grid button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); }
 
+/* "Nova tarefa" no topo. Onde o nome do espaço e as abas precisam do lugar fica só o ícone; o nome continua no aria-label. */
+@media (max-width: 1000px) {
+  .new-task { width: var(--tap); padding: 0; }
+  .new-task > span { display: none; }
+}
+.new-task-where { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.new-task-due { display: flex; flex-wrap: wrap; gap: 8px; }
+.new-task-due .input { flex: 1 1 150px; width: auto; }
+
+/* Quadro e Gantt: a barra de filtro em cima e a tela no resto da altura. */
+.tasks-view { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: 100%; }
+.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.filter-text { position: relative; flex: 1 1 140px; max-width: 280px; min-width: 0; }
+.filter-text svg { position: absolute; top: 50%; left: 10px; translate: 0 -50%; color: var(--ink-dim); pointer-events: none; }
+.filter-text .input { padding-left: 34px; }
+/* Com filtro ligado (ou o menu aberto) o botão fica no matiz; a contagem vem escrita ao lado. */
+.filter-on, .filter .btn[aria-expanded='true'] { border-color: var(--accent); color: var(--accent); }
+.filter-count { color: var(--ink-dim); font: 400 12px/1.4 var(--font-mono); white-space: nowrap; }
+
+/* Lista de escolha dentro de uma janela (mover para outro espaço). Os itens são os do menu. */
+.pick-list { display: grid; gap: 2px; max-height: 50vh; margin: 0; padding: 0; overflow: auto; list-style: none; }
+
+/* Janela "Atalhos": a tecla à esquerda, o que ela faz à direita. */
+.keys dl { display: grid; gap: 6px; margin: 8px 0 0; }
+.keys dl > div { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 12px; align-items: baseline; }
+.keys dt { display: flex; flex-wrap: wrap; gap: 4px; }
+.keys dd { margin: 0; color: var(--ink-dim); }
+kbd { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-inset); color: var(--ink); font: 500 12px/20px var(--font-mono); white-space: nowrap; }
+
 /* Apertado: a resposta ao toque e ao clique, igual em todo controle. Entra na hora (um toque dura menos que a transição) e sai suave. Fica depois das regras de cada um, para valer sobre elas. */
 .btn:active:not(:disabled), .icon-btn:active:not(:disabled), .menu-item:active:not(:disabled), .segments > :active, .icon-grid button:active, .tab:active, .space-link:active { background: var(--pressed); color: var(--accent); transition-duration: 0s; }
 .menu-item:active > svg { color: inherit; }
@@ -292,4 +321,6 @@ textarea.input { resize: vertical; line-height: 1.5; }
   .save-state { max-width: 45%; line-height: 1.25; text-align: right; white-space: normal; }
   .tabs { order: 1; width: 100%; height: 42px; }
   .tab { flex: 1; justify-content: center; padding: 0 4px; }
+  .filter { padding: 6px 8px; }
+  .filter-text { max-width: none; }
 }

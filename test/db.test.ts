@@ -82,6 +82,24 @@ test('migração pendente mantém os dados, sobe a versão e deixa a cópia de a
   assert.deepEqual(contar(copia), UMA_DE_CADA)
 })
 
+test('migração da data de conclusão preenche quem já estava em coluna concluída', (t) => {
+  const { abrir } = temp(t)
+  const v2 = abrir(MIGRATIONS.slice(0, 2))
+  semear(v2)
+  v2.exec(`
+    INSERT INTO statuses (space_id, name, color, done) VALUES (1, 'Concluído', '#888888', 1);
+    INSERT INTO tasks (space_id, status_id, title, created_at) VALUES (1, 2, 'Pagar a conta', '2025-03-04T05:06:07.000Z');
+  `)
+  v2.close()
+
+  const db = abrir()
+  const datas = db.prepare('SELECT title, done_at FROM tasks ORDER BY id').all()
+  assert.deepEqual(datas.map((r) => ({ ...r })), [
+    { title: 'Trocar a lâmpada', done_at: null },
+    { title: 'Pagar a conta', done_at: '2025-03-04T05:06:07.000Z' },
+  ])
+})
+
 test('falha na segunda de duas migrações pendentes não deixa o banco numa versão intermediária', (t) => {
   const { abrir } = temp(t)
   const antes = abrir()

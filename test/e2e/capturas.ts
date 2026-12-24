@@ -62,6 +62,24 @@ try {
       await page.locator('[aria-roledescription="cartão"]').first().waitFor()
       await foto('quadro')
 
+      // As duas janelas abrem pelo atalho, que vale em qualquer largura (o botão "Atalhos" fica na gaveta no celular).
+      for (const [tecla, janela, arquivo] of [['n', 'Nova tarefa', 'nova-tarefa'], ['?', 'Atalhos', 'atalhos']] as const) {
+        await page.keyboard.press(tecla)
+        await page.getByRole('dialog', { name: janela, exact: true }).waitFor()
+        await foto(arquivo)
+        await page.keyboard.press('Escape')
+        await page.getByRole('dialog', { name: janela, exact: true }).waitFor({ state: 'detached' })
+      }
+
+      // Filtro ligado dos dois jeitos: texto sem acento no campo e uma etiqueta pelo menu. Nos dados semeados sobram 2 cartões.
+      const filtro = page.getByRole('search', { name: 'Filtrar tarefas' })
+      await filtro.getByRole('searchbox').fill('reuniao')
+      await filtro.getByRole('button', { name: 'Filtrar' }).click()
+      await page.getByRole('menuitemradio', { name: 'cliente', exact: true }).click()
+      await filtro.getByText(/[1-9]\d* de \d+/).waitFor()
+      await foto('quadro-filtro')
+      await filtro.getByRole('button', { name: 'Limpar' }).click()
+
       await page.goto(`${base}/#/e/${espaco.id}/quadro/${tarefa.id}`)
       const painel = page.getByRole('dialog', { name: tarefa.title })
       await painel.getByLabel('Título', { exact: true }).waitFor()

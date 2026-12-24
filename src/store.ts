@@ -18,8 +18,42 @@ resumeWrites(({ path, body }, err) => {
   } else toast('Uma alteração feita sem conexão não pôde ser salva, porque o item mudou ou foi excluído.', 'error')
 })
 
-type New<T, Optional extends keyof T = never> = Omit<T, 'id' | 'space_id' | 'position' | 'created_at' | Optional> &
+type New<T, Optional extends keyof T = never> = Omit<T, 'id' | 'space_id' | 'position' | 'created_at' | 'done_at' | Optional> &
   Partial<Pick<T, Optional>>
+type NewTask = Pick<Task, 'status_id' | 'title'> & Partial<New<Task>>
+
+/**
+ * Tarefa como a tela a vê. `pending`: criada agora e ainda não gravada (sem conexão, fica assim até a fila enviar).
+ * O id dela é provisório (negativo) e troca quando o servidor responde. Cartão pendente não abre, não é arrastado nem
+ * serve de alvo de arraste; as ações da store sobre ele não fazem nada.
+ */
+export type LocalTask = Task & { pending?: true }
+type Data = Omit<SpaceData, 'tasks'> & { tasks: LocalTask[] }
+
+let tempId = 0
+/** Id provisório → id que o servidor deu. */
+const born = new Map<number, number>()
+/**
+ * Nenhum id provisório vai ao servidor: vira o de verdade, ou null se a tarefa não nasceu (recusada). Chamado dentro do
+ * corpo da gravação, que a fila avalia na hora do envio: a criação está sempre antes na fila, então já respondeu.
+ * ponytail: a cópia guardada no aparelho é feita ao enfileirar, ainda sem o id de verdade. Se a aba fechar sem conexão
+ * com um arraste para "antes de um cartão pendente" na fila, a retomada manda before_id nulo e o cartão vai para o fim
+ * da coluna. Para acertar, a retomada precisaria trocar o id provisório pelo da criação retomada.
+ */
+const real = (id: number | null) => (id !== null && id < 0 ? (born.get(id) ?? null) : id)
+const unborn = Promise.resolve(undefined)
+
+/** A regra de done_at do servidor (syncDone), repetida para a tela não esperar a resposta nem reler o espaço. */
+const stamp = (done: boolean | undefined, had: string | null | undefined) => (done ? (had ?? new Date().toISOString()) : null)
+const isDone = (d: Data, statusId: number) => d.statuses.find((s) => s.id === statusId)?.done
+
+const refused = (err: unknown) => {
+  toast(err instanceof Error ? err.message : 'Não deu para salvar.', 'error')
+  return undefined
+}
+/** Cria num espaço que não está na tela (janela "Nova tarefa"): não há cartão para aparecer. undefined = recusado. */
+export const createTaskIn = (spaceId: number, body: NewTask) =>
+  write<Task>('POST', 'tasks', () => ({ space_id: spaceId, ...body })).catch(refused)
 
 /** Dados do servidor + mudanças otimistas. Se o servidor recusar algo, avisa e recarrega a verdade. */
 function useResource<T>(path: string) {
@@ -117,16 +151,42 @@ export type SaveDocResult = { ok: true } | { ok: false; conflict: Doc | null }
 
 /** Um espaço aberto. Todas as telas leem `data` e gravam por aqui; as ações nunca lançam erro (o aviso já aparece). */
 export function useSpaceStore(spaceId: number) {
-  const { data, missing, error, reload, mutate } = useResource<SpaceData>(`spaces/${spaceId}`)
+  const { data, missing, error, reload, mutate } = useResource<Data>(`spaces/${spaceId}`)
   // Versão de cada doc que ESTA tela conhece. Só muda ao carregar o conteúdo ou ao salvar; nunca pela lista,
   // senão uma edição feita em outro aparelho seria sobrescrita sem aviso.
   const revs = useRef(new Map<number, number>())
 
   return useMemo(() => {
-    const setDocMeta = (d: SpaceData, meta: DocMeta): SpaceData => ({
+    const setDocMeta = (d: Data, meta: DocMeta): Data => ({
       ...d,
       docs: [meta, ...without(d.docs, meta.id)],
     })
+    /** O cartão aparece na hora, pendente, depois de `afterId` (ou no fim); a resposta do servidor troca o provisório. */
+    const create = async (body: NewTask, afterId?: number) => {
+      const id = --tempId
+      const draft: LocalTask = {
+        description: '', priority: 0, start_date: null, due_date: null, tags: [], subtasks: [], ...body,
+        id, space_id: spaceId, position: 0, created_at: new Date().toISOString(), done_at: null, pending: true,
+      }
+      const saved = await mutate(
+        (d) => {
+          const card = { ...draft, done_at: stamp(isDone(d, body.status_id), null) }
+          const at = d.tasks.findIndex((t) => t.id === afterId)
+          return { ...d, tasks: at < 0 ? [...d.tasks, card] : [...d.tasks.slice(0, at + 1), card, ...d.tasks.slice(at + 1)] }
+        },
+        async () => {
+          const task = await write<Task>('POST', 'tasks', () => ({ space_id: spaceId, ...body }))
+          born.set(id, task.id)
+          return task
+        },
+        // Coluna e conclusão ficam como a tela já decidiu: enquanto pendente, o cartão pode ter mudado de coluna junto
+        // com as outras (coluna excluída) ou de data (coluna marcada como concluída), e a resposta é de antes disso.
+        (d, task) => ({ ...d, tasks: d.tasks.map((t) => (t.id === id ? { ...task, status_id: t.status_id, done_at: t.done_at } : t)) }),
+      )
+      // Recusada: o aviso de erro já apareceu, e o cartão provisório some.
+      if (!saved) void mutate((d) => ({ ...d, tasks: without(d.tasks, id) }), async () => null)
+      return saved
+    }
     return {
       spaceId,
       data,
@@ -135,19 +195,45 @@ export function useSpaceStore(spaceId: number) {
       /** O espaço não carregou e não há o que mostrar: a tela oferece `reload`. */
       error,
 
-      /** Cria no fim da coluna. undefined = o servidor recusou. */
-      createTask: (body: Pick<Task, 'status_id' | 'title'> & Partial<New<Task>>) =>
-        mutate(null, () => write<Task>('POST', 'tasks', () => ({ space_id: spaceId, ...body })), (d, r) => ({ ...d, tasks: [...d.tasks, r] })),
+      /** Cria no fim da coluna; o cartão aparece na hora, com `pending` (veja LocalTask). undefined = o servidor recusou. */
+      createTask: (body: NewTask) => create(body),
+      /** Cópia logo abaixo da original: mesmo conteúdo, "(cópia)" no título e subtarefas desmarcadas. undefined = recusado. */
+      duplicateTask: async (task: Task) => {
+        if (task.id < 0) return undefined
+        const column = data?.tasks.filter((t) => t.status_id === task.status_id) ?? []
+        const next = column[column.findIndex((t) => t.id === task.id) + 1]
+        const copy = await create(
+          {
+            status_id: task.status_id, title: `${task.title.slice(0, 492)} (cópia)`, description: task.description,
+            priority: task.priority, start_date: task.start_date, due_date: task.due_date, tags: task.tags,
+            subtasks: task.subtasks.map((s) => ({ ...s, done: false })),
+          },
+          task.id,
+        )
+        // O servidor cria no fim da coluna: agora que a cópia tem id, ela vai para baixo da original (na tela já está lá).
+        // ponytail: são duas gravações; se a aba fechar entre elas, a cópia fica no fim da coluna. Se incomodar, o POST
+        // de tarefas passa a aceitar before_id.
+        if (copy && next) {
+          void mutate(null, () => write('POST', `tasks/${copy.id}/move`, () => ({ status_id: copy.status_id, before_id: real(next.id) })))
+        }
+        return copy
+      },
+      /** Leva a tarefa para outro espaço (lá, a primeira coluna não concluída) e a tira desta tela. undefined = recusado. */
+      moveTaskToSpace: (id: number, toSpaceId: number) =>
+        id < 0
+          ? unborn
+          : mutate((d) => ({ ...d, tasks: without(d.tasks, id) }), () => write<Task>('POST', `tasks/${id}/move-space`, () => ({ space_id: toSpaceId }))),
       /**
        * undefined = recusado. Mudar status_id por aqui manda a tarefa para o fim da nova coluna.
        * `base` é o que a tela tinha antes da mudança: com ela o servidor junta a edição com a de outro aparelho.
        */
       updateTask: async (id: number, patch: Partial<New<Task>>, base?: Partial<Pick<Task, 'description' | 'tags' | 'subtasks'>>) => {
+        if (id < 0) return undefined
         const saved = await mutate(
           (d) => {
             const task = d.tasks.find((t) => t.id === id)
-            const changesColumn = patch.status_id !== undefined && patch.status_id !== task?.status_id
-            return { ...d, tasks: changesColumn ? moveBefore(d.tasks, id, null, patch) : patchById(d.tasks, id, patch) }
+            if (patch.status_id === undefined || patch.status_id === task?.status_id) return { ...d, tasks: patchById(d.tasks, id, patch) }
+            return { ...d, tasks: moveBefore(d.tasks, id, null, { ...patch, done_at: stamp(isDone(d, patch.status_id), task?.done_at) }) }
           },
           () => write<Task>('PATCH', `tasks/${id}`, () => ({ ...patch, base })),
         )
@@ -157,17 +243,30 @@ export function useSpaceStore(spaceId: number) {
       },
       /** Põe a tarefa na coluna, antes de `beforeId` (null = no fim). */
       moveTask: (id: number, statusId: number, beforeId: number | null) =>
-        mutate(
-          (d) => ({ ...d, tasks: moveBefore(d.tasks, id, beforeId, { status_id: statusId }) }),
-          () => write('POST', `tasks/${id}/move`, () => ({ status_id: statusId, before_id: beforeId })),
-        ),
+        id < 0
+          ? unborn
+          : mutate(
+              (d) => {
+                const done_at = stamp(isDone(d, statusId), d.tasks.find((t) => t.id === id)?.done_at)
+                return { ...d, tasks: moveBefore(d.tasks, id, beforeId, { status_id: statusId, done_at }) }
+              },
+              () => write('POST', `tasks/${id}/move`, () => ({ status_id: statusId, before_id: real(beforeId) })),
+            ),
       removeTask: (id: number) =>
-        mutate((d) => ({ ...d, tasks: without(d.tasks, id) }), () => write('DELETE', `tasks/${id}`)),
+        id < 0 ? unborn : mutate((d) => ({ ...d, tasks: without(d.tasks, id) }), () => write('DELETE', `tasks/${id}`)),
 
       createStatus: (body: Pick<Status, 'name' | 'color'>) =>
         mutate(null, () => write<Status>('POST', 'statuses', () => ({ space_id: spaceId, ...body })), (d, r) => ({ ...d, statuses: [...d.statuses, r] })),
       updateStatus: (id: number, patch: Partial<Pick<Status, 'name' | 'color' | 'done'>>) =>
-        mutate((d) => ({ ...d, statuses: patchById(d.statuses, id, patch) }), () => write('PATCH', `statuses/${id}`, () => patch)),
+        mutate(
+          (d) => ({
+            ...d,
+            statuses: patchById(d.statuses, id, patch),
+            // Marcar ou desmarcar "concluída" muda o done_at de todas as tarefas da coluna, e a resposta só traz a coluna.
+            tasks: patch.done === undefined ? d.tasks : d.tasks.map((t) => (t.status_id === id ? { ...t, done_at: stamp(patch.done, t.done_at) } : t)),
+          }),
+          () => write('PATCH', `statuses/${id}`, () => patch),
+        ),
       moveStatus: (id: number, beforeId: number | null) =>
         mutate(
           (d) => ({ ...d, statuses: moveBefore(d.statuses, id, beforeId) }),
@@ -177,7 +276,8 @@ export function useSpaceStore(spaceId: number) {
       removeStatus: (id: number, moveTo: number | null) =>
         mutate(
           (d) => {
-            const moved = d.tasks.filter((t) => t.status_id === id).map((t) => ({ ...t, status_id: moveTo ?? t.status_id }))
+            const done = moveTo ? isDone(d, moveTo) : undefined
+            const moved = d.tasks.filter((t) => t.status_id === id).map((t) => ({ ...t, status_id: moveTo ?? t.status_id, done_at: stamp(done, t.done_at) }))
             return { ...d, statuses: without(d.statuses, id), tasks: [...d.tasks.filter((t) => t.status_id !== id), ...moved] }
           },
           () => write('DELETE', `statuses/${id}${moveTo ? `?move_to=${moveTo}` : ''}`),
@@ -235,4 +335,15 @@ export function useSpaceStore(spaceId: number) {
 }
 
 /** O que as telas recebem: o espaço já carregado. */
-export type SpaceStore = Omit<ReturnType<typeof useSpaceStore>, 'data'> & { data: SpaceData }
+export type SpaceStore = Omit<ReturnType<typeof useSpaceStore>, 'data'> & { data: Data }
+
+/** O que o Quadro e o Gantt recebem do SpaceView (src/App.tsx). */
+export type TaskViewProps = {
+  store: SpaceStore
+  /** As tarefas que passam no filtro, na ordem de store.data.tasks. Colunas e linhas saem DAQUI, não de store.data.tasks. */
+  tasks: LocalTask[]
+  /** Há filtro ligado: `tasks` pode ser menor que store.data.tasks. */
+  filtering: boolean
+  /** Liga o filtro de uma etiqueta (desliga, se já estava ligado). Identidade estável: serve em componente memorizado. */
+  onTag: (tag: string) => void
+}

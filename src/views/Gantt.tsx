@@ -1,18 +1,20 @@
-import { ArrowLeft, ArrowRight, CalendarPlus, Check, ChevronRight, CircleAlert, SquareKanban } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CalendarPlus, Check, ChevronRight, CircleAlert, CircleCheck, SquareKanban } from 'lucide-react'
 import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent,
+  type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode,
 } from 'react'
-import { PALETTE, type Status, type Task } from '../../shared/types.ts'
+import { PALETTE, type Status } from '../../shared/types.ts'
+import { useNet } from '../api.ts'
 import { addDays, formatDate, fromDay, isOverdue, toDay, today } from '../dates.ts'
 import {
-  diffDates, dragPatch, headerSegments, taskSpan, timeRange, weekday,
-  type Dates, type DragMode, type Segment, type Span, type Zoom,
+  barBox, diffDates, dragPatch, headerSegments, isMilestone, outside, taskSpan, timeRange, weekday,
+  type Dates, type DragMode, type Segment, type Side, type Span, type Zoom,
 } from '../gantt-math.ts'
 import { go, href } from '../router.ts'
-import type { SpaceStore } from '../store.ts'
+import type { LocalTask, SpaceStore, TaskViewProps } from '../store.ts'
 import { colorVar, EmptyState, recall, remember } from '../ui.tsx'
 import './Gantt.css'
+import { GANTT_TODAY } from './Shortcuts.tsx'
 
 const ZOOMS: { value: Zoom; label: string; px: number }[] = [
   { value: 'day', label: 'Dia', px: 40 },
@@ -20,8 +22,16 @@ const ZOOMS: { value: Zoom; label: string; px: number }[] = [
   { value: 'month', label: 'Mês', px: 5 },
 ]
 const ZOOM_KEY = 'gantt-zoom'
+const DONE_KEY = 'gantt-concluidas'
 const DRAG_THRESHOLD = 4
 const SCROLL_EDGE = 40
+/** Toque longo que pega a barra com o dedo: tempo parado, e quanto o dedo pode tremer nesse tempo. */
+const HOLD_MS = 350
+const HOLD_SLOP = 8
+/** O nome acessível não repete o do botão "Nova tarefa" do topo, que abre a janela: este cria direto, já com datas. */
+const NEW_LABEL = 'Nova tarefa a partir de hoje'
+/** Há uma barra pega com o dedo: enquanto isso o gesto não rola a tela (veja o ouvinte de touchmove em Chart). Um arraste por vez. */
+let grabbed = false
 
 /** O que as linhas usam da grade. Nunca muda de identidade, para as linhas memorizadas não redesenharem. */
 type View = {
@@ -30,49 +40,83 @@ type View = {
   /** Rola um passo se o ponteiro estiver na borda para a qual foi arrastado. */
   autoScroll: (clientX: number, moved: number) => boolean
   reveal: (day: number) => void
+  /** Avisa de que lado a barra ficou quando ela sai inteira da parte visível da grade (null = à vista). Devolve como parar. */
+  watch: (bar: Element, tell: (side: Side | null) => void) => () => void
   save: (id: number, patch: Partial<Dates>) => void
   open: (id: number) => void
   announce: (text: string) => void
 }
-type RowProps = { task: Task; status: Status | undefined; start: number; end: number; px: number; view: View }
+type RowProps = { task: LocalTask; status: Status | undefined; start: number; end: number; px: number; view: View }
 
 function describe({ start_date: s, due_date: d }: Dates): string {
   if (s && d) return s === d ? `${formatDate(s)} (1 dia)` : `${formatDate(s)} a ${formatDate(d)} (${toDay(d) - toDay(s) + 1} dias)`
   return d ? `Prazo ${formatDate(d)}` : s ? `Início ${formatDate(s)}` : 'Sem data'
 }
 
-export function Gantt({ store }: { store: SpaceStore }) {
-  const { tasks, statuses } = store.data
+export function Gantt({ store, tasks, filtering }: TaskViewProps) {
+  const { statuses } = store.data
   const byStatus = useMemo(() => new Map(statuses.map((s) => [s.id, s])), [statuses])
-  const { dated, undated } = useMemo(() => {
+  const [showDone, setShowDone] = useState(() => recall(DONE_KEY) === '1')
+  /** `hidden`: quantas tarefas com data o botão "Concluídas", desligado, está escondendo. */
+  const { dated, undated, hidden } = useMemo(() => {
+    const done = (t: LocalTask) => byStatus.get(t.status_id)?.done
     const withSpan = tasks.flatMap((task) => {
       const span = taskSpan(task)
       return span ? [{ task, span }] : []
     })
-    withSpan.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end)
+    const dated = withSpan.filter((d) => showDone || !done(d.task))
+    dated.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end)
     return {
-      dated: withSpan,
-      undated: tasks.filter((t) => !t.start_date && !t.due_date && !byStatus.get(t.status_id)?.done),
+      dated,
+      undated: tasks.filter((t) => !t.start_date && !t.due_date && !done(t)),
+      hidden: withSpan.length - dated.length,
     }
-  }, [tasks, byStatus])
+  }, [tasks, byStatus, showDone])
+
+  function toggleDone() {
+    setShowDone(!showDone)
+    remember(DONE_KEY, showDone ? '0' : '1')
+  }
+  /** A primeira coluna não concluída, como na janela "Nova tarefa". Espaço sem coluna não tem onde criar. */
+  const first = statuses.find((s) => !s.done) ?? statuses[0]
+  const create = first && (async () => {
+    const here = href({ spaceId: store.spaceId, tab: 'gantt' })
+    const task = await store.createTask({ status_id: first.id, title: 'Nova tarefa', start_date: today(), due_date: addDays(today(), 2) })
+    // Sem conexão a resposta pode demorar: só abre o painel se a pessoa continua aqui, sem outra tarefa aberta.
+    if (task && location.hash === here) go({ spaceId: store.spaceId, tab: 'gantt', itemId: task.id })
+  })
 
   if (!dated.length && !undated.length) {
+    const [title, text, action]: [string, string, ReactNode?] =
+      filtering && !tasks.length
+        ? ['Nenhuma tarefa passa no filtro', 'Mude ou limpe o filtro acima.']
+        : !tasks.length
+          ? [
+              'Nenhuma tarefa neste espaço', 'Crie a primeira: ela aparece aqui para você planejar as datas.',
+              <button type="button" className="btn btn-primary" aria-label={NEW_LABEL} disabled={!create} onClick={create}>Nova tarefa</button>,
+            ]
+          : hidden
+            ? [
+                'Nada em aberto no Gantt', hidden === 1 ? 'A única tarefa com data está concluída.' : `As ${hidden} tarefas com data estão concluídas.`,
+                <button type="button" className="btn btn-primary" onClick={toggleDone}>Mostrar concluídas</button>,
+              ]
+            : [
+                'Nada para mostrar no Gantt', 'As tarefas concluídas sem data ficam só no quadro.',
+                <a className="btn btn-primary" href={href({ spaceId: store.spaceId, tab: 'quadro' })}>Ir para o quadro</a>,
+              ]
     return (
-      <EmptyState icon={<SquareKanban size={24} />} title={tasks.length ? 'Nada para mostrar no Gantt' : 'Nenhuma tarefa neste espaço'}>
-        <p>
-          {tasks.length
-            ? 'As tarefas concluídas sem data ficam só no quadro.'
-            : 'Crie tarefas no quadro. Elas aparecem aqui para você planejar as datas.'}
-        </p>
-        <a className="btn btn-primary" href={href({ spaceId: store.spaceId, tab: 'quadro' })}>Ir para o quadro</a>
+      <EmptyState icon={<SquareKanban size={24} />} title={title}>
+        <p>{text}</p>
+        {action}
       </EmptyState>
     )
   }
-  return <Chart store={store} byStatus={byStatus} dated={dated} undated={undated} />
+  return <Chart store={store} byStatus={byStatus} dated={dated} undated={undated} showDone={showDone} onDone={toggleDone} onNew={create} />
 }
 
-function Chart({ store, byStatus, dated, undated }: {
-  store: SpaceStore; byStatus: Map<number, Status>; dated: { task: Task; span: Span }[]; undated: Task[]
+function Chart({ store, byStatus, dated, undated, showDone, onDone, onNew }: {
+  store: SpaceStore; byStatus: Map<number, Status>; dated: { task: LocalTask; span: Span }[]; undated: LocalTask[]
+  showDone: boolean; onDone: () => void; onNew: (() => void) | undefined
 }) {
   const [zoom, setZoom] = useState<Zoom>(() => ZOOMS.find((z) => z.value === recall(ZOOM_KEY))?.value ?? 'week')
   const px = ZOOMS.find((z) => z.value === zoom)!.px
@@ -80,13 +124,18 @@ function Chart({ store, byStatus, dated, undated }: {
   /** Dia que fica no centro ao trocar o zoom. */
   const [center, setCenter] = useState(now)
   const [width, setWidth] = useState(0)
+  /** Largura da coluna de nomes (muda com a tela estreita). */
+  const [names, setNames] = useState(0)
   const [open, setOpen] = useState(true)
   const box = useRef<HTMLDivElement>(null)
   const corner = useRef<HTMLDivElement>(null)
   const live = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
-    const measure = () => setWidth(box.current!.clientWidth - corner.current!.offsetWidth)
+    const measure = () => {
+      setNames(corner.current!.offsetWidth)
+      setWidth(box.current!.clientWidth - corner.current!.offsetWidth)
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(box.current!)
@@ -115,7 +164,59 @@ function Chart({ store, byStatus, dated, undated }: {
     else if (start < before.start) el.scrollLeft += (before.start - start) * px
   }, [width, zoom, start, end, px, center, now])
 
+  // Um observador só para todas as barras. A margem de cima e de baixo é enorme, para só a horizontal contar (a linha
+  // que está fora da tela na vertical continua sabendo o lado da barra); a da esquerda desconta a coluna de nomes.
+  // ponytail: 100.000 px cobrem umas 2.600 linhas acima e abaixo da tela; além disso a seta pode demorar a aparecer.
+  // Se o Gantt chegar a esse tamanho, desenhar só as linhas visíveis resolve isto junto.
+  const watched = useRef(new Map<Element, (side: Side | null) => void>())
+  const observer = useRef<IntersectionObserver>(null)
+  useEffect(() => {
+    if (!names) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          watched.current.get(e.target)?.(e.isIntersecting || !e.rootBounds ? null : outside(e.boundingClientRect, e.rootBounds))
+        }
+      },
+      { root: box.current, rootMargin: `100000px 0px 100000px -${names}px` },
+    )
+    observer.current = io
+    for (const bar of watched.current.keys()) io.observe(bar)
+    // O observador só avisa quando a barra passa a cruzar a área ou deixa de cruzar. Num salto (clicar numa seta, "Hoje")
+    // a barra pode ir de fora à direita para fora à esquerda sem aviso: observar de novo entrega o lado atual.
+    let wait = 0
+    const again = () => {
+      clearTimeout(wait)
+      wait = window.setTimeout(() => {
+        for (const bar of watched.current.keys()) {
+          io.unobserve(bar)
+          io.observe(bar)
+        }
+      }, 150)
+    }
+    const el = box.current!
+    el.addEventListener('scroll', again, { passive: true })
+    return () => {
+      clearTimeout(wait)
+      el.removeEventListener('scroll', again)
+      io.disconnect()
+    }
+  }, [names])
+
+  // Barra pega com o dedo: o gesto deixa de rolar a tela. Depois que o toque começou, só um touchmove não passivo
+  // consegue isso, e no iOS ele precisa existir antes do toque: por isso fica sempre ligado, e não só no arraste.
+  useEffect(() => {
+    const el = box.current!
+    const block = (e: TouchEvent) => {
+      if (grabbed && e.cancelable) e.preventDefault()
+    }
+    el.addEventListener('touchmove', block, { passive: false })
+    return () => el.removeEventListener('touchmove', block)
+  }, [])
+
   const edited = useRef<number | null>(null)
+  /** O id provisório mais novo já levado à vista: eles são negativos e cada um é menor que o anterior. */
+  const newest = useRef(0)
   const view = useMemo<View>(() => {
     const lane = () => {
       const el = box.current!
@@ -141,6 +242,14 @@ function Chart({ store, byStatus, dated, undated }: {
         const x = (day - latest.current.start) * latest.current.px
         if (x < el.scrollLeft || x + latest.current.px > el.scrollLeft + right - left) el.scrollLeft = x - (right - left) / 4
       },
+      watch: (bar, tell) => {
+        watched.current.set(bar, tell)
+        observer.current?.observe(bar)
+        return () => {
+          watched.current.delete(bar)
+          observer.current?.unobserve(bar)
+        }
+      },
       save: (id, patch) => {
         if (!Object.keys(patch).length) return
         edited.current = id
@@ -154,10 +263,12 @@ function Chart({ store, byStatus, dated, undated }: {
   }, [])
 
   // Mudar a data reordena as linhas: mantém a tarefa editada à vista (e o foco nela, se a linha dela foi trocada).
+  // A tarefa recém-criada, ainda com id provisório, também é levada à vista.
   useLayoutEffect(() => {
-    const row = dated.find((d) => d.task.id === edited.current)
+    const row = dated.find((d) => d.task.id === edited.current || d.task.id < newest.current)
     edited.current = null
     if (!row) return
+    newest.current = Math.min(newest.current, row.task.id)
     const bar = document.getElementById(`gantt-${row.task.id}`)
     const el = box.current!
     const left = el.scrollLeft
@@ -181,6 +292,11 @@ function Chart({ store, byStatus, dated, undated }: {
       behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     })
   }
+  // A tecla T: o ouvinte de atalhos do App avisa por este evento (veja Shortcuts.tsx).
+  useEffect(() => {
+    addEventListener(GANTT_TODAY, goToday)
+    return () => removeEventListener(GANTT_TODAY, goToday)
+  })
 
   const row = { start, end, px, view }
   const vars = {
@@ -200,7 +316,18 @@ function Chart({ store, byStatus, dated, undated }: {
             </label>
           ))}
         </div>
-        <button type="button" className="btn" onClick={goToday}>Hoje</button>
+        <button type="button" className="btn" title="Ir para hoje (T)" aria-keyshortcuts="T" onClick={goToday}>Hoje</button>
+        <div className="segments">
+          <button
+            type="button" className="gantt-tool" aria-pressed={showDone} onClick={onDone}
+            title={showDone ? 'Ocultar as tarefas concluídas' : 'Mostrar as tarefas concluídas'}
+          >
+            <CircleCheck size={16} aria-hidden /><span>Concluídas</span>
+          </button>
+        </div>
+        <button type="button" className="btn gantt-tool" aria-label={NEW_LABEL} title="Nova tarefa, de hoje até daqui a 2 dias" disabled={!onNew} onClick={onNew}>
+          <CalendarPlus size={16} aria-hidden /><span>Nova tarefa</span>
+        </button>
         <ul className="gantt-legend" aria-label="Colunas">
           {store.data.statuses.map((s) => <li key={s.id}><span className="status" style={colorVar(s.color)}><span>{s.name}</span></span></li>)}
         </ul>
@@ -237,7 +364,7 @@ function Chart({ store, byStatus, dated, undated }: {
                       {open && (
                         <>
                           <span className="gantt-hint">Clique em um dia ou arraste para agendar</span>
-                          <span className="gantt-hint gantt-touch">Toque na tarefa para agendar</span>
+                          <span className="gantt-hint gantt-touch">Segure a barra para mover ou esticar</span>
                         </>
                       )}
                     </div>
@@ -288,16 +415,26 @@ const Grid = memo(function Grid({ start, end, zoom }: Span & { zoom: Zoom }) {
 })
 
 /**
- * Acompanha um arraste do mouse até soltar. `onDay` só é chamado depois de passar do limiar que separa clique de
- * arraste. Esc, pointercancel e perder a captura terminam com ok = false. Devolve como cancelar.
+ * Acompanha um arraste até soltar. `onDay` só é chamado depois de passar do limiar que separa clique de arraste.
+ * Esc, pointercancel e perder a captura terminam com ok = false. Devolve como cancelar.
+ * Com o dedo (ou a caneta) o arraste só vale depois de um toque longo parado, avisado por `onHold`, como no Quadro:
+ * antes disso o gesto é do navegador, que rola a tela (e manda pointercancel) ou, se o dedo sair logo, dá o clique.
  */
-function trackDrag(e: PointerEvent<HTMLElement>, view: View, onDay: (day: number) => void, onEnd: (ok: boolean) => void) {
+function trackDrag(
+  e: PointerEvent<HTMLElement>, view: View, onDay: (day: number) => void, onEnd: (ok: boolean) => void, onHold?: () => void,
+) {
   const el: HTMLElement = e.currentTarget
-  const { pointerId, clientX: from } = e
+  const { pointerId, clientX: from, clientY: top } = e
   let x = from
   let moving = false
   let frame = 0
+  let held = e.pointerType === 'mouse'
   const off = new AbortController()
+  const hold = held ? undefined : setTimeout(() => {
+    held = grabbed = true
+    navigator.vibrate?.(10)
+    onHold?.()
+  }, HOLD_MS)
   const step = () => {
     moving ||= Math.abs(x - from) >= DRAG_THRESHOLD
     if (moving) onDay(view.dayAt(x))
@@ -309,14 +446,32 @@ function trackDrag(e: PointerEvent<HTMLElement>, view: View, onDay: (day: number
   const finish = (ok: boolean) => {
     if (off.signal.aborted) return
     off.abort()
+    clearTimeout(hold)
+    grabbed = false
     cancelAnimationFrame(frame)
     if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId)
     onEnd(ok)
   }
   const on = { signal: off.signal }
   el.setPointerCapture(pointerId)
-  el.addEventListener('pointermove', (ev) => { x = ev.clientX; step() }, on)
-  el.addEventListener('pointerup', (ev) => { x = ev.clientX; step(); finish(true) }, on)
+  el.addEventListener('pointermove', (ev) => {
+    if (!held) {
+      // Mexeu antes do toque longo: era para rolar a tela.
+      if (Math.hypot(ev.clientX - from, ev.clientY - top) > HOLD_SLOP) finish(false)
+      return
+    }
+    x = ev.clientX
+    step()
+  }, on)
+  // O toque longo também é o gesto do menu de contexto (e, no Android, tiraria o arraste da barra).
+  if (!held) el.addEventListener('contextmenu', (ev) => ev.preventDefault(), on)
+  el.addEventListener('pointerup', (ev) => {
+    if (held) {
+      x = ev.clientX
+      step()
+    }
+    finish(true)
+  }, on)
   el.addEventListener('pointercancel', () => finish(false), on)
   el.addEventListener('lostpointercapture', () => finish(false), on)
   addEventListener('keydown', (ev) => {
@@ -337,6 +492,9 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: Ro
   const current = useRef<Draft | null>(null)
   const cancelDrag = useRef<() => void>(undefined)
   const dragged = useRef(false)
+  /** A barra está inteira fora da parte visível da grade, para este lado. */
+  const [away, setAway] = useState<Side | null>(null)
+  const watch = useCallback((el: HTMLButtonElement | null) => (el ? view.watch(el, setAway) : undefined), [view])
 
   const change = useCallback((next: Draft | null) => {
     current.current = next
@@ -373,25 +531,27 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: Ro
 
   function onPointerDown(e: PointerEvent<HTMLButtonElement>) {
     dragged.current = false
-    // ponytail: só o mouse arrasta. No toque o dedo rola a tela e o toque abre o painel, onde as datas são editáveis;
-    // para arrastar com o dedo seria preciso um toque longo que desligue a rolagem.
-    if (e.button !== 0 || e.pointerType !== 'mouse') return
+    if (e.button !== 0) return
     const base = current.current?.dates ?? task
     commit()
     const mode = ((e.target as HTMLElement).dataset.edge as DragMode | undefined) ?? 'move'
     const from = view.dayAt(e.clientX)
     let n: number | null = null
-    cancelDrag.current = trackDrag(
-      e, view,
-      (day) => {
-        dragged.current = true
-        const next = Math.round(day - from)
-        if (next === n) return
-        n = next
-        edit(base, mode, n, base, false)
-      },
-      (ok) => (ok ? commit() : change(null)),
-    )
+    const onDay = (day: number) => {
+      dragged.current = true
+      const next = Math.round(day - from)
+      if (next === n) return
+      n = next
+      edit(base, mode, n, base, false)
+    }
+    // Pega com o dedo: a barra já aparece como arrastada, com as datas, e soltar sem mover não abre a tarefa.
+    cancelDrag.current = trackDrag(e, view, onDay, (ok) => (ok ? commit() : change(null)), () => onDay(from))
+  }
+
+  /** A seta da borda: leva a rolagem até a barra, e o foco junto (o botão da seta some quando a barra aparece). */
+  function jump() {
+    view.reveal(span.start)
+    document.getElementById(common.id)?.focus({ preventScroll: true })
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -418,54 +578,62 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: Ro
   const done = status?.done ?? false
   const late = isOverdue({ ...task, ...dates }, status)
   const when = describe(dates)
-  const common = {
-    id: `gantt-${task.id}`,
-    type: 'button',
-    'aria-label': [task.title, when, status?.name, late && 'Atrasada'].filter(Boolean).join(', '),
-    title: [task.title, when, status?.name, late && 'Atrasada'].filter(Boolean).join('\n'),
-  } as const
+  const label = [task.title, when, status?.name, late && 'Atrasada', task.pending && 'Ainda não gravada'].filter(Boolean)
+  // Ainda não gravada: aparece esmaecida (é o estilo de todo botão desligado) e não abre nem é arrastada.
+  const common = { id: `gantt-${task.id}`, type: 'button', 'aria-label': label.join(', '), title: label.join('\n'), disabled: task.pending } as const
 
-  const before = span.end < start
+  // A faixa desenhada tem teto: a tarefa além dele não tem barra. Dentro dele a barra existe, mas pode estar fora da
+  // parte visível. Nos dois casos a linha mostra, na borda, uma seta para o lado onde a tarefa está.
+  const beyond = draft ? null : outside({ left: span.start, right: span.end + 1 }, { left: start, right: end + 1 })
+  const side = beyond ?? away
+  const day = fromDay(side === 'before' ? span.end : span.start)
+  const far = side && (
+    <button
+      {...(beyond ? common : { type: 'button', tabIndex: -1, 'aria-label': `Ir até ${task.title}, ${when}`, title: `Ir até a barra\n${when}` })}
+      className={side === 'before' ? 'gantt-far' : 'gantt-far after'} onClick={beyond ? () => view.open(task.id) : jump}
+    >
+      {side === 'before' && <ArrowLeft size={14} aria-hidden />}
+      {beyond ? day.slice(0, 4) : formatDate(day)}
+      {side === 'after' && <ArrowRight size={14} aria-hidden />}
+    </button>
+  )
+
   let bar
-  if (!draft && (before || span.start > end)) {
-    const year = fromDay(before ? span.end : span.start).slice(0, 4)
-    bar = (
-      <button {...common} className={before ? 'gantt-far' : 'gantt-far after'} onClick={() => view.open(task.id)}>
-        {before && <ArrowLeft size={12} aria-hidden />}
-        {year}
-        {!before && <ArrowRight size={12} aria-hidden />}
-      </button>
-    )
-  } else {
-    // A faixa tem teto: o que passa dele aparece cortado.
-    const from = Math.min(end, Math.max(start, span.start))
-    const to = Math.max(start, Math.min(end, span.end))
-    const size = Math.max(6, (to - from + 1) * px - 2)
-    const at = { left: (from - start) * px + 1, width: size }
+  if (!beyond) {
+    const milestone = isMilestone(dates)
+    // O que passa da faixa aparece cortado.
+    const at = barBox(span, { start, end }, px, milestone)
+    const size = at.width
     // ponytail: 7,2 px por letra (mono de 12 px, 0,6 em). Letra que a fonte embutida não tem pode errar o lado;
     // medir com canvas se acontecer.
-    const inside = task.title.length * 7.2 + (done ? 38 : 20) <= size
+    const inside = !milestone && task.title.length * 7.2 + (done ? 38 : 20) <= size
     const cutStart = span.start < start
     const cutEnd = span.end > end
     const className = [
-      'gantt-bar', done && 'done', late && 'late', size < 28 && 'tiny',
+      'gantt-bar', milestone && 'milestone', done && 'done', late && 'late', size < 28 && 'tiny',
       cutStart && 'cut-start', cutEnd && 'cut-end', draft && !draft.keys && `dragging ${draft.mode}`,
     ].filter(Boolean).join(' ')
+    const aside = ['gantt-aside', done && 'done', task.pending && 'pending'].filter(Boolean).join(' ')
     bar = (
       <>
         <button
-          {...common} className={className} style={{ ...colorVar(status?.color ?? PALETTE[0]), ...at }}
+          {...common} ref={watch} className={className} style={{ ...colorVar(status?.color ?? PALETTE[0]), ...at }}
           aria-describedby="gantt-help" onPointerDown={onPointerDown} onClick={onClick} onKeyDown={onKeyDown}
           onBlur={() => { if (current.current?.keys) commit() }}
         >
-          <span className="gantt-title">
-            {done && size >= 22 && <Check size={14} aria-hidden />}
-            {inside && <span>{task.title}</span>}
-          </span>
-          {!cutStart && <span className="gantt-edge" data-edge="start" />}
-          {!cutEnd && <span className="gantt-edge" data-edge="end" />}
+          {milestone ? <span className="gantt-diamond" /> : (
+            <>
+              <span className="gantt-title">
+                {done && size >= 22 && <Check size={14} aria-hidden />}
+                {inside && <span>{task.title}</span>}
+              </span>
+              {!cutStart && <span className="gantt-edge" data-edge="start" />}
+              {!cutEnd && <span className="gantt-edge" data-edge="end" />}
+            </>
+          )}
         </button>
-        {!inside && <span className={done ? 'gantt-aside done' : 'gantt-aside'} style={{ left: at.left + size }} aria-hidden>{task.title}</span>}
+        {/* Com a barra escondida à esquerda, o título ao lado dela ficaria cortado pela coluna de nomes: sai, e fica a seta. */}
+        {!inside && side !== 'before' && <span className={aside} style={{ left: at.left + size }} aria-hidden>{task.title}</span>}
         {draft && <Tip at={at} mode={draft.mode} text={when} />}
       </>
     )
@@ -473,12 +641,12 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: Ro
   return (
     <li className={draft ? 'gantt-row active' : 'gantt-row'}>
       <Name task={task} status={status} late={late} view={view} focusable={false} />
-      <div className="gantt-lane">{bar}</div>
+      <div className="gantt-lane">{bar}{far}</div>
     </li>
   )
 })
 
-const UndatedRow = memo(function UndatedRow({ task, status, start, px, view }: RowProps) {
+const UndatedRow = memo(function UndatedRow({ task, status, start, end, px, view }: RowProps) {
   const [ghost, setGhost] = useState<Span | null>(null)
   const cancelDrag = useRef<() => void>(undefined)
   const drawing = useRef(false)
@@ -486,7 +654,7 @@ const UndatedRow = memo(function UndatedRow({ task, status, start, px, view }: R
 
   const show = (a: number, b: number) =>
     setGhost((g) => (g && g.start === Math.min(a, b) && g.end === Math.max(a, b) ? g : { start: Math.min(a, b), end: Math.max(a, b) }))
-  const usable = (e: PointerEvent) => e.pointerType === 'mouse' && !(e.target as HTMLElement).closest('button')
+  const usable = (e: PointerEvent) => !task.pending && e.pointerType === 'mouse' && !(e.target as HTMLElement).closest('button')
 
   function onPointerDown(e: PointerEvent<HTMLDivElement>) {
     if (e.button !== 0 || !usable(e)) return
@@ -511,7 +679,7 @@ const UndatedRow = memo(function UndatedRow({ task, status, start, px, view }: R
     view.save(task.id, { start_date: today(), due_date: addDays(today(), 2) })
   }
 
-  const at = ghost && { left: (ghost.start - start) * px + 1, width: Math.max(6, (ghost.end - ghost.start + 1) * px - 2) }
+  const at = ghost && barBox(ghost, { start, end }, px)
   return (
     <li className={ghost ? 'gantt-row active' : 'gantt-row'}>
       <Name task={task} status={status} late={false} view={view} focusable />
@@ -525,7 +693,7 @@ const UndatedRow = memo(function UndatedRow({ task, status, start, px, view }: R
         }}
         onPointerLeave={() => { if (!drawing.current) setGhost(null) }}
       >
-        <button type="button" className="gantt-schedule" onClick={schedule} aria-label={`Agendar ${task.title} de hoje até daqui a 2 dias`} title="De hoje até daqui a 2 dias">
+        <button type="button" className="gantt-schedule" disabled={task.pending} onClick={schedule} aria-label={`Agendar ${task.title} de hoje até daqui a 2 dias`} title="De hoje até daqui a 2 dias">
           <CalendarPlus size={14} aria-hidden /> Agendar
         </button>
         {ghost && at && (
@@ -541,18 +709,25 @@ const UndatedRow = memo(function UndatedRow({ task, status, start, px, view }: R
 
 /** Com barra na linha, o nome sai da ordem do Tab: a barra já abre a mesma tarefa. */
 function Name({ task, status, late, view, focusable }: {
-  task: Task; status: Status | undefined; late: boolean; view: View; focusable: boolean
+  task: LocalTask; status: Status | undefined; late: boolean; view: View; focusable: boolean
 }) {
   return (
     <div className="gantt-name">
-      <button type="button" className={status?.done ? 'gantt-open done' : 'gantt-open'} title={task.title} tabIndex={focusable ? undefined : -1} onClick={() => view.open(task.id)}>
+      <button
+        type="button" className={status?.done ? 'gantt-open done' : 'gantt-open'} title={task.title} tabIndex={focusable ? undefined : -1}
+        disabled={task.pending} onClick={() => view.open(task.id)}
+      >
         <span className="dot" style={colorVar(status?.color ?? PALETTE[0])} />
         <span>{task.title}</span>
         {late && <span className="gantt-late"><CircleAlert size={14} aria-hidden /><span>atrasada</span></span>}
       </button>
+      {task.pending && <Sending />}
     </div>
   )
 }
+
+/** A palavra da tarefa ainda não gravada, a mesma do cartão do Quadro. Componente à parte: só ele ouve a rede. */
+const Sending = () => <span className="gantt-sending">{useNet().offline ? 'sem conexão' : 'enviando'}</span>
 
 function Tip({ at, mode, text }: { at: { left: number; width: number }; mode: DragMode; text: string }) {
   return (

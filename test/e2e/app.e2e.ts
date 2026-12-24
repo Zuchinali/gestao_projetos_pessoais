@@ -81,13 +81,19 @@ const card = (title: string) => page.getByRole('button', { name: title, exact: t
 const screenTitles = (name: string) => column(name).locator('[aria-roledescription="cartão"]').allInnerTexts()
 const docText = () => page.getByLabel('Texto do doc em Markdown')
 
-async function createTask(col: string, title: string) {
+/** O cartão já gravado. Criado, ele aparece na hora com id provisório (negativo) e só abre e arrasta depois da resposta. */
+const savedCard = (title: string) => card(title).and(page.locator('[data-task]:not([data-task^="-"])'))
+
+async function typeTask(col: string, title: string) {
   await column(col).getByRole('button', { name: 'Adicionar tarefa' }).click()
   const field = column(col).getByRole('textbox', { name: `Nova tarefa em ${col}` })
   await field.fill(title)
   await field.press('Enter')
   await field.press('Escape')
-  await card(title).waitFor()
+}
+async function createTask(col: string, title: string) {
+  await typeTask(col, title)
+  await savedCard(title).waitFor()
 }
 
 /** Arrasta com passos intermediários: o Quadro só começa o arraste depois de 5 px de movimento. */
@@ -326,4 +332,216 @@ test('o título da aba do navegador diz a aba, o espaço e o item aberto', opts,
   await title(`${A2} · Quadro · Casa · Projetos`)
   await page.getByRole('dialog', { name: A2 }).getByRole('button', { name: 'Fechar' }).click()
   await title('Quadro · Casa · Projetos')
+})
+
+// Fase 2 da rodada 2 (dia a dia mais rápido). Continuam no espaço "Casa", no quadro: A fazer [C], Em andamento [B, A2].
+const D = 'Orçamento da tinta'
+const E = 'Medir o rodapé'
+const COPY = `${C} (cópia)`
+const dialog = (name: string) => page.getByRole('dialog', { name, exact: true })
+const search = () => page.getByRole('search', { name: 'Filtrar tarefas' })
+const filterField = () => search().getByRole('searchbox', { name: 'Filtrar tarefas por título' })
+const clearFilter = () => search().getByRole('button', { name: 'Limpar' }).click()
+const cards = () => page.locator('[aria-roledescription="cartão"]')
+const toastText = (text: string) => page.locator('.toasts').getByText(text)
+const same = (what: string, got: () => Promise<string[]>, expected: string[]) =>
+  until(`${what}: ${expected.join(' | ')}`, async () => (await got()).join('|') === expected.join('|'))
+
+test('tecla N abre "Nova tarefa"; Enter cria, a janela continua aberta e a tarefa chega ao quadro e ao servidor', opts, async () => {
+  await page.locator('dialog[open]').waitFor({ state: 'detached' })
+  await page.keyboard.press('n')
+  const win = dialog('Nova tarefa')
+  const field = win.getByLabel('Título')
+  await focused(field)
+  // Só o prazo: no Gantt esta tarefa é um marco.
+  await win.getByRole('button', { name: 'Hoje' }).click()
+  await field.fill(D)
+  await field.press('Enter')
+  // O cartão já está no quadro, atrás da janela, que segue aberta e pronta para a próxima.
+  await page.locator('.bd-card', { hasText: D }).waitFor()
+  const task = await until('a tarefa no servidor', () => serverTask(D))
+  assert.equal(task.start_date, null)
+  assert.match(task.due_date, /^\d{4}-\d\d-\d\d$/)
+  assert.ok(await win.isVisible())
+  assert.equal(await field.inputValue(), '')
+  await focused(field)
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
+  await savedCard(D).waitFor()
+  assert.deepEqual(await serverTitles('A fazer'), [C, D])
+})
+
+test('criar sem conexão: o cartão pendente aparece na hora; com a conexão de volta vira cartão normal, uma vez só no servidor', opts, async () => {
+  // Nenhum pedido pode sair com o id provisório.
+  const provisional: string[] = []
+  page.on('request', (r) => {
+    if (/\/api\/tasks\/-/.test(r.url()) || /"(before_id|status_id|id)":-/.test(r.postData() ?? '')) provisional.push(`${r.url()} ${r.postData() ?? ''}`)
+  })
+  const pending = page.locator('.bd-card.bd-pending', { hasText: E })
+  await context.setOffline(true)
+  // O finally religa a conexão mesmo se algo falhar aqui: os cenários seguintes não herdam o "sem conexão".
+  try {
+    await typeTask('A fazer', E)
+    await pending.getByText('sem conexão').waitFor()
+    // Pendente não tem menu e não abre: o mouse passa direto por ele (pointer-events), e o Enter no cartão não faz nada.
+    assert.equal(await cardMenu(page, E).count(), 0)
+    assert.equal(await pending.evaluate((el) => getComputedStyle(el).pointerEvents), 'none')
+    await card(E).press('Enter')
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.equal(await serverTask(E), undefined)
+    // Arrastar um cartão gravado para logo antes do pendente: a gravação sai com o id de verdade do pendente, nunca com o provisório.
+    await drag(await center(card(C)), await center(pending))
+    await page.mouse.up()
+  } finally {
+    await context.setOffline(false)
+  }
+  await savedCard(E).waitFor()
+  await pending.waitFor({ state: 'detached' })
+  await cardMenu(page, E).waitFor()
+  assert.equal((await space()).tasks.filter((t: any) => t.title === E).length, 1)
+  assert.deepEqual(await serverTitles('A fazer'), [D, C, E])
+  assert.deepEqual(provisional, [])
+})
+
+test('filtro: parte do título, sem o acento, deixa só os cartões que casam e mostra "N de M"; "Limpar" volta tudo; a etiqueta do cartão liga o filtro dela', opts, async () => {
+  await filterField().fill('orcamento')
+  await same('os cartões na tela', () => cards().allInnerTexts(), [D])
+  await search().getByText('1 de 5').waitFor()
+  await clearFilter()
+  await until('os cinco cartões de volta', async () => (await cards().count()) === 5)
+  assert.equal(await filterField().inputValue(), '')
+  assert.equal((await search().locator('.filter-count').innerText()).trim(), '')
+  await focused(filterField())
+
+  // A etiqueta entra pelo painel da tarefa.
+  await card(D).click()
+  const panel = dialog(D)
+  await panel.getByLabel('Etiquetas').fill('obra')
+  await saved('PATCH', '/api/tasks/', () => panel.getByLabel('Etiquetas').press('Enter'))
+  await panel.getByRole('button', { name: 'Fechar' }).click()
+  await panel.waitFor({ state: 'detached' })
+  const tag = page.getByRole('button', { name: 'Filtrar por obra' })
+  await tag.click()
+  await search().getByText('1 de 5').waitFor()
+  await same('os cartões na tela', () => cards().allInnerTexts(), [D])
+  await search().getByRole('button', { name: 'Filtrar: 1 ligado' }).waitFor()
+  // O clique na etiqueta não abre a tarefa; o segundo clique desliga o filtro.
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  await tag.click()
+  await until('os cinco cartões de volta', async () => (await cards().count()) === 5)
+})
+
+test('arrastar com filtro ligado: no servidor, o cartão fica antes do cartão visível seguinte, na ordem completa da coluna', opts, async () => {
+  await filterField().fill('tinta')
+  // A fazer mostra só D (C e E estão escondidos); Em andamento mostra só B.
+  await same('os cartões na tela', () => cards().allInnerTexts(), [D, B])
+  const to = await center(card(D))
+  await drag(await center(card(B)), { x: to.x, y: to.y - to.height / 2 + 2 }, () =>
+    column('A fazer').getByRole('button', { name: B, exact: true }).waitFor({ state: 'attached' }))
+  await saved('POST', '/move', () => page.mouse.up())
+  assert.deepEqual(await serverTitles('A fazer'), [B, D, C, E])
+  assert.deepEqual(await serverTitles('Em andamento'), [A2])
+  // O dnd-kit engole todo clique nos 50 ms depois de soltar (tempo fixo da biblioteca, sem nada na tela para esperar).
+  await sleep(60)
+  await clearFilter()
+  await same('a coluna inteira na tela', () => screenTitles('A fazer'), [B, D, C, E])
+})
+
+test('menu do cartão: "Duplicar" cria a cópia logo abaixo; "Mover para outro espaço…" tira do quadro e a tarefa aparece no outro espaço', opts, async () => {
+  // O segundo espaço nasce pela tela, que abre nele; depois, de volta ao Casa.
+  const spaces = page.getByRole('navigation', { name: 'Espaços' })
+  await spaces.getByRole('button', { name: 'Novo espaço' }).click()
+  await dialog('Novo espaço').getByLabel('Nome').fill('Obra')
+  await dialog('Novo espaço').getByRole('button', { name: 'Criar espaço' }).click()
+  await page.getByRole('heading', { name: 'Obra', level: 1 }).waitFor()
+  await spaces.getByRole('link', { name: 'Casa', exact: true }).click()
+  await card(C).waitFor()
+
+  await cardMenu(page, C).click()
+  await page.getByRole('menuitem', { name: 'Duplicar' }).click()
+  await toastText('Tarefa duplicada.').waitFor()
+  await same('a cópia logo abaixo da original, no servidor', () => serverTitles('A fazer'), [B, D, C, COPY, E])
+  assert.deepEqual(await screenTitles('A fazer'), [B, D, C, COPY, E])
+
+  await cardMenu(page, COPY).click()
+  await page.getByRole('menuitem', { name: 'Mover para outro espaço…' }).click()
+  await saved('POST', '/move-space', () => dialog('Mover para outro espaço').getByRole('button', { name: 'Obra' }).click())
+  await card(COPY).waitFor({ state: 'detached' })
+  await toastText('Movida para Obra').waitFor()
+  assert.equal(await serverTask(COPY), undefined)
+  const other = await api(`spaces/${(await api('spaces'))[1].id}`)
+  const moved = other.tasks.find((t: any) => t.title === COPY)
+  assert.equal(other.statuses.find((s: any) => s.id === moved.status_id).name, 'A fazer')
+  assert.deepEqual(await serverTitles('A fazer'), [B, D, C, E])
+})
+
+test('mover para a coluna concluída preenche a data de conclusão no servidor, e o painel mostra "Concluída em"', opts, async () => {
+  assert.equal((await serverTask(A2)).done_at, null)
+  await cardMenu(page, A2).click()
+  await saved('POST', '/move', () => page.getByRole('menuitem', { name: 'Mover para Concluído' }).click())
+  assert.match((await serverTask(A2)).done_at, /^\d{4}-\d\d-\d\dT/)
+  await column('Concluído').getByRole('button', { name: A2, exact: true }).click()
+  const panel = dialog(A2)
+  await panel.locator('.tp-foot').getByText('Concluída em').waitFor()
+  await panel.getByRole('button', { name: 'Fechar' }).click()
+  await panel.waitFor({ state: 'detached' })
+})
+
+test('atalhos: 2 vai ao Gantt, 1 volta e "?" abre "Atalhos"; "n" digitado num campo de texto não abre a janela', opts, async () => {
+  const current = (name: string) => until(`a aba ${name}`, async () => (await tab(name).getAttribute('aria-current')) === 'page')
+  await page.keyboard.press('2')
+  await current('Gantt')
+  await page.keyboard.press('1')
+  await current('Quadro')
+  await page.keyboard.press('?')
+  await dialog('Atalhos').getByText('Abrir esta lista').waitFor()
+  await page.keyboard.press('Escape')
+  await dialog('Atalhos').waitFor({ state: 'detached' })
+  // "/" leva o foco ao filtro; ali, "n" é só uma letra.
+  await page.keyboard.press('/')
+  await focused(filterField())
+  await page.keyboard.press('n')
+  // A contagem do filtro na tela prova que a tecla já foi tratada e desenhada.
+  await search().getByText(/\d de \d/).waitFor()
+  assert.equal(await filterField().inputValue(), 'n')
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  await clearFilter()
+})
+
+test('Gantt: "Concluídas" mostra e esconde a linha da tarefa concluída; a tarefa só com prazo aparece como marco', opts, async () => {
+  await tab('Gantt').click()
+  const bar = (title: string) => page.getByRole('list', { name: 'Tarefas com data' }).getByRole('button', { name: new RegExp(`^${title}, `) })
+  const done = page.getByRole('button', { name: 'Concluídas' })
+  // D tem só o prazo: é marco (losango), e o rótulo diz "Prazo".
+  await bar(D).locator('.gantt-diamond').waitFor()
+  assert.match((await bar(D).getAttribute('class'))!, /\bmilestone\b/)
+  assert.match((await bar(D).getAttribute('aria-label'))!, new RegExp(`^${D}, Prazo `))
+  // A2 tem início e prazo e está concluída: escondida até ligar o botão.
+  assert.equal(await done.getAttribute('aria-pressed'), 'false')
+  assert.equal(await bar(A2).count(), 0)
+  await done.click()
+  await bar(A2).waitFor()
+  assert.equal(await done.getAttribute('aria-pressed'), 'true')
+  assert.doesNotMatch((await bar(A2).getAttribute('class'))!, /\bmilestone\b/)
+  await done.click()
+  await bar(A2).waitFor({ state: 'detached' })
+})
+
+test('descrição da tarefa: digitar "- item" e Enter continua a lista', opts, async () => {
+  const text = '- item\n- outro'
+  await tab('Quadro').click()
+  await card(C).click()
+  const panel = dialog(C)
+  await panel.getByRole('button', { name: 'Adicionar descrição…' }).click()
+  const field = panel.getByLabel('Descrição em Markdown')
+  await field.pressSequentially('- item')
+  await field.press('Enter')
+  await field.pressSequentially('outro')
+  assert.equal(await field.inputValue(), text)
+  // Esc termina a edição e guarda o texto, sem fechar o painel.
+  await field.press('Escape')
+  await until('a descrição no servidor', async () => (await serverTask(C)).description === text)
+  assert.equal(await panel.locator('.tp-desc li').count(), 2)
+  await panel.getByRole('button', { name: 'Fechar' }).click()
+  await panel.waitFor({ state: 'detached' })
 })

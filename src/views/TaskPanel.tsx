@@ -4,12 +4,14 @@ import {
   type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent,
 } from 'react'
 import type { Priority, Subtask, Task } from '../../shared/types.ts'
-import { isOverdue } from '../dates.ts'
+import { formatDate, isOverdue } from '../dates.ts'
 import { useDraft, type DraftState } from '../draft.ts'
 import { renderMarkdown } from '../markdown.ts'
+import { mdArea } from '../md-area.ts'
 import { toggleTask } from '../md-edit.ts'
 import type { SpaceStore } from '../store.ts'
 import { colorVar, confirmDialog, Dialog, IconButton, Menu, PRIORITIES, SaveState, toast } from '../ui.tsx'
+import { taskActions } from './task-actions.tsx'
 import './TaskPanel.css'
 
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ')
@@ -140,7 +142,12 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
           <Menu
             label="Opções da tarefa"
             trigger={<MoreHorizontal size={18} />}
-            items={[{ label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemoveTask(task, store, onClose) }]}
+            items={[
+              // Levada para outro espaço, a tarefa sai desta tela: o painel fecha antes.
+              ...taskActions(store, task, { onLeave: onClose }),
+              'separator',
+              { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemoveTask(task, store, onClose) },
+            ]}
           />
           <IconButton label="Fechar" onClick={onClose}><X size={18} /></IconButton>
         </header>
@@ -166,7 +173,9 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
         <Description store={store} task={task} />
 
         <footer className="tp-foot">
-          Criada em {new Date(task.created_at).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' })}
+          <span>Criada em {new Date(task.created_at).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' })}</span>
+          {/* O sueco escreve AAAA-MM-DD: o dia no fuso do aparelho, como formatDate espera. */}
+          {task.done_at && <span>Concluída em {formatDate(new Date(task.done_at).toLocaleDateString('sv'))}</span>}
         </footer>
       </div>
     </Dialog>
@@ -447,9 +456,11 @@ function Description({ store, task }: { store: SpaceStore; task: Task }) {
             void draft.flush()
             if (!leftWindow(e)) setEditing(false)
           }}
+          onPaste={mdArea.onPaste}
           onKeyDown={(e) => {
+            // As mesmas ajudas do editor de docs: listas, Tab, Ctrl+B / I / K.
+            if (e.key !== 'Escape') return mdArea.onKeyDown(e)
             // Esc aqui termina a edição e guarda o texto; não fecha o painel.
-            if (e.key !== 'Escape') return
             e.preventDefault()
             e.currentTarget.blur()
           }}

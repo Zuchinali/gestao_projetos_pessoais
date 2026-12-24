@@ -1,23 +1,28 @@
 import {
-  ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, ChartNoAxesGantt, CircleDollarSign, CloudAlert, Download, Dumbbell,
-  FileText, FolderPlus, Gamepad2, Heart, House, LibraryBig, Lightbulb, LogOut, MenuIcon, MoreHorizontal, Palette, Pencil, Plane,
-  Plus, Rocket, RotateCw, ShoppingCart, Sprout, SquareKanban, Target, Trash2, Wrench, type LucideIcon,
+  ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, ChartNoAxesGantt, CircleAlert, CircleDollarSign, CloudAlert, Download,
+  Dumbbell, FileText, FolderPlus, Gamepad2, Heart, House, Keyboard, LibraryBig, Lightbulb, ListFilter, LogOut, MenuIcon,
+  MoreHorizontal, Palette, Pencil, Plane, Plus, Rocket, RotateCw, Search, ShoppingCart, Sprout, SquareKanban, Tag, Target, Trash2,
+  Wrench, type LucideIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { Space, SpaceData } from '../shared/types.ts'
 import { getNet, login, logout, read, useNet } from './api.ts'
 import { today } from './dates.ts'
+import { filterTasks, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
 import { closeItem, go, href, TABS, useRoute, type Route, type Tab } from './router.ts'
-import { useSpaces, useSpaceStore, type SpaceStore } from './store.ts'
+import { useSpaces, useSpaceStore, type SpaceStore, type TaskViewProps } from './store.ts'
 import {
-  ColorPicker, colorVar, confirmDialog, Dialog, EmptyState, Field, IconButton, Menu, nextColor, Overlays, recall, remember, reopen,
-  SaveState, ThemeToggle,
+  ColorPicker, colorVar, confirmDialog, Dialog, EmptyState, Field, IconButton, Menu, nextColor, Overlays, PRIORITIES, recall, remember,
+  reopen, SaveState, ThemeToggle, toast,
 } from './ui.tsx'
 import { Board } from './views/Board.tsx'
 import { Bookmarks } from './views/Bookmarks.tsx'
 import { Docs } from './views/Docs.tsx'
 import { Gantt } from './views/Gantt.tsx'
-import { TaskPanel } from './views/TaskPanel.tsx'
+import { NewTask } from './views/NewTask.tsx'
+import { GANTT_TODAY, Shortcuts } from './views/Shortcuts.tsx'
+import { TaskActionsHost } from './views/task-actions.tsx'
+import { PriorityFlag, TaskPanel } from './views/TaskPanel.tsx'
 
 const TAB_INFO: Record<Tab, { label: string; icon: typeof FileText }> = {
   quadro: { label: 'Quadro', icon: SquareKanban },
@@ -26,6 +31,9 @@ const TAB_INFO: Record<Tab, { label: string; icon: typeof FileText }> = {
   bookmarks: { label: 'Bookmarks', icon: BookmarkIcon },
 }
 const LAST_SPACE = 'ultimo-espaco'
+/** A aba em que cada espaço foi deixado: é nela que ele abre de novo. */
+const LAST_TAB = 'aba:'
+const lastTab = (spaceId: number) => TABS.find((t) => t === recall(LAST_TAB + spaceId))
 
 export function App() {
   const { locked } = useNet()
@@ -115,16 +123,53 @@ function Shell() {
   const { spaces, error, reload, create, update, move, remove } = useSpaces()
   const [editing, setEditing] = useState<Space | 'new' | null>(null)
   const [drawer, setDrawer] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [help, setHelp] = useState(false)
   const space = spaces?.find((s) => s.id === route.spaceId)
 
-  // Sem espaço na URL (ou um que não existe mais): abre o último usado, ou o primeiro.
+  // Sem espaço na URL (ou um que não existe mais): abre o último usado, ou o primeiro, na aba em que foi deixado.
   useEffect(() => {
     if (!spaces) return
-    if (space) return remember(LAST_SPACE, String(space.id))
+    if (space) {
+      remember(LAST_SPACE, String(space.id))
+      return remember(LAST_TAB + space.id, route.tab)
+    }
     const last = Number(recall(LAST_SPACE))
     const target = spaces.find((s) => s.id === last) ?? spaces[0]
-    go(target ? { spaceId: target.id } : {}, { replace: true })
-  }, [spaces, space])
+    go(target ? { spaceId: target.id, tab: lastTab(target.id) } : {}, { replace: true })
+  }, [spaces, space, route.tab])
+
+  // Atalhos de uma tecla: o único ouvinte de teclado do app (a lista que a pessoa vê está em views/Shortcuts.tsx).
+  // Não vale com o foco num campo, com janela ou menu aberto, com Ctrl, Alt ou Meta, nem se alguém já tratou a tecla.
+  // AltGr passa: em alguns teclados é ele que escreve "/" e "?" (e o Windows o informa como Ctrl+Alt).
+  const spaceId = space?.id
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const combo = e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState('AltGraph'))
+      if (e.defaultPrevented || combo || e.isComposing) return
+      // Botão de opção e caixa de seleção não recebem texto: com o foco neles o atalho vale (o zoom do Gantt é feito deles).
+      if ((e.target as Element).closest?.('input:not([type=radio], [type=checkbox]), textarea, select, [contenteditable]')) return
+      // Cartão pego pelo teclado no Quadro: trocar de aba ou abrir janela no meio largaria o arraste.
+      if (document.querySelector('dialog[open], .menu:popover-open, .bd-dragging')) return
+      const key = e.key.toLowerCase()
+      const tab = TABS[Number(key) - 1]
+      if (key === '?') setHelp(true)
+      else if (!spaceId) return
+      else if (tab) go({ spaceId, tab })
+      else if (key === 'n') setCreating(true)
+      else if (key === 't' && route.tab === 'gantt') dispatchEvent(new Event(GANTT_TODAY))
+      else if (key === '/') {
+        // O campo de filtro (quadro e gantt) ou o de busca da aba: o único type="search" da tela.
+        const field = document.querySelector<HTMLInputElement>('.view input[type=search]')
+        if (!field) return
+        field.focus()
+        field.select()
+      } else return
+      e.preventDefault()
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [spaceId, route.tab])
   useEffect(() => setDrawer(false), [route.spaceId, route.tab])
   const nav = useRef<HTMLElement>(null)
   const view = useRef<HTMLElement>(null)
@@ -226,13 +271,15 @@ function Shell() {
           {spaces?.map((s, i) => (
             <li key={s.id} className={s.id === space?.id ? 'space-row active' : 'space-row'}>
               <a
-                className="space-link" href={href({ spaceId: s.id, tab: route.tab })} aria-current={s.id === space?.id ? 'page' : undefined}
+                // Cada espaço abre na aba em que foi deixado da última vez.
+                className="space-link" href={href({ spaceId: s.id, tab: s.id === space?.id ? route.tab : lastTab(s.id) })}
+                aria-current={s.id === space?.id ? 'page' : undefined}
                 onClick={(e) => {
                   if (!drawer) return
                   // A entrada da gaveta no histórico dá lugar à do espaço escolhido: o Voltar não passa por uma gaveta já fechada.
                   e.preventDefault()
                   if (s.id === space?.id) closeDrawer()
-                  else go({ spaceId: s.id, tab: route.tab }, { replace: true })
+                  else go({ spaceId: s.id, tab: lastTab(s.id) }, { replace: true })
                 }}
               >
                 <SpaceIcon space={s} />
@@ -253,6 +300,7 @@ function Shell() {
           ))}
         </ul>
         <div className="sidebar-foot">
+          <button type="button" className="btn btn-ghost" title="Atalhos de teclado (?)" onClick={() => setHelp(true)}><Keyboard size={16} /> Atalhos</button>
           <a className="btn btn-ghost" href="/api/backup" download={`projetos-${today()}.db`}><Download size={16} /> Baixar backup</a>
           <button type="button" className="btn btn-ghost" onClick={logout}><LogOut size={16} /> Sair</button>
         </div>
@@ -282,11 +330,22 @@ function Shell() {
             </>
           )}
           <SaveState />
+          {space && (
+            <button
+              type="button" className="btn new-task" aria-label="Nova tarefa" title="Nova tarefa (N)" aria-keyshortcuts="N"
+              onClick={() => setCreating(true)}
+            >
+              <Plus size={16} /><span>Nova tarefa</span>
+            </button>
+          )}
           <ThemeToggle />
         </header>
         <main ref={view} className="view">
           {space ? (
-            <SpaceView key={space.id} space={space} route={route} onMissing={reload} />
+            <SpaceView
+              key={space.id} space={space} spaces={spaces!} route={route} onMissing={reload}
+              creating={creating} onCreated={() => setCreating(false)}
+            />
           ) : !spaces ? (
             error && <LoadError message={error} retry={reload} />
           ) : (
@@ -301,6 +360,8 @@ function Shell() {
       </div>
 
       {editing && <SpaceDialog space={editing === 'new' ? null : editing} count={spaces?.length ?? 0} onClose={() => setEditing(null)} onSave={save} />}
+      {help && <Shortcuts onClose={() => setHelp(false)} />}
+      <TaskActionsHost spaces={spaces ?? []} />
     </div>
   )
 }
@@ -326,34 +387,120 @@ function LoadError({ message, retry }: { message: string; retry: () => Promise<v
   )
 }
 
-function SpaceView({ space, route, onMissing }: { space: Space; route: Route; onMissing: () => void }) {
+function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
+  space: Space; spaces: Space[]; route: Route; creating: boolean; onCreated: () => void; onMissing: () => void
+}) {
   const { data, ...actions } = useSpaceStore(space.id)
   const { missing, error, reload } = actions
   // Excluído em outro aparelho: com a lista de espaços em dia, o Shell abre outro em vez de a tela ficar vazia.
   useEffect(() => {
     if (missing) onMissing()
   }, [missing, onMissing])
+  // O filtro vale para o Quadro e o Gantt deste espaço, e some ao trocar de espaço (o SpaceView é refeito).
+  const [filter, setFilter] = useState(NO_FILTER)
+  const shown = useMemo(() => (data ? filterTasks(data.tasks, data.statuses, filter) : []), [data, filter])
+  // As etiquetas que o espaço usa, mais as do filtro que já não existem (para dar para desmarcar).
+  const tags = useMemo(
+    () => [...new Set([...(data?.tasks.flatMap((t) => t.tags) ?? []), ...filter.tags])].sort((a, b) => a.localeCompare(b)),
+    [data, filter.tags],
+  )
+  const onTag = useCallback((tag: string) => setFilter((f) => ({ ...f, tags: toggle(f.tags, tag) })), [])
   // O item aberto: o doc (docs) ou a tarefa (quadro e gantt). O nome dele abre o título da aba do navegador.
+  const onTasks = route.tab === 'quadro' || route.tab === 'gantt'
   const doc = route.tab === 'docs' ? data?.docs.find((d) => d.id === route.itemId) : undefined
-  const task = route.tab === 'quadro' || route.tab === 'gantt' ? data?.tasks.find((t) => t.id === route.itemId) : undefined
+  const task = onTasks ? data?.tasks.find((t) => t.id === route.itemId) : undefined
   const item = doc ?? task
   const title = [item && (item.title.trim() || 'Sem título'), TAB_INFO[route.tab].label, space.name, 'Projetos'].filter(Boolean).join(' · ')
   useEffect(() => {
     document.title = title
   }, [title])
+  // Link para tarefa que não existe mais (excluída, ou levada para outro espaço): avisa e tira o item do endereço.
+  // Espera um instante: a tarefa recém-criada pode chegar ao endereço um desenho antes de chegar aos dados.
+  const gone = Boolean(data) && onTasks && route.itemId !== null && !task
+  useEffect(() => {
+    if (!gone) return
+    const timer = setTimeout(() => {
+      toast('Esta tarefa não existe mais.')
+      go({ spaceId: space.id, tab: route.tab }, { replace: true })
+    }, 200)
+    return () => clearTimeout(timer)
+  }, [gone, space.id, route.tab])
   if (!data) return error ? <LoadError message={error} retry={reload} /> : <Loading />
   const store: SpaceStore = { ...actions, data }
+  const taskView: TaskViewProps = { store, tasks: shown, filtering: isFiltering(filter), onTag }
   const views = {
-    quadro: () => <Board store={store} />,
-    gantt: () => <Gantt store={store} />,
+    quadro: () => <Board {...taskView} />,
+    gantt: () => <Gantt {...taskView} />,
     docs: () => <Docs store={store} docId={route.itemId} />,
     bookmarks: () => <Bookmarks store={store} />,
   }
   return (
     <>
-      {views[route.tab]()}
+      {onTasks ? (
+        // A key refaz a entrada suave ao trocar de aba, como nas outras telas.
+        <div key={route.tab} className="tasks-view">
+          <FilterBar filter={filter} onChange={setFilter} tags={tags} shown={shown.length} total={data.tasks.length} />
+          {views[route.tab]()}
+        </div>
+      ) : (
+        views[route.tab]()
+      )}
       {task && <TaskPanel key={task.id} store={store} task={task} onClose={() => closeItem(route)} />}
+      {creating && <NewTask store={store} spaces={spaces} onClose={onCreated} />}
     </>
+  )
+}
+
+/** Acima do Quadro e do Gantt: texto do título, e um menu com etiquetas, prioridades e "só atrasadas". */
+function FilterBar({ filter, onChange, tags, shown, total }: {
+  filter: TaskFilter; onChange: (f: TaskFilter) => void; tags: string[]; shown: number; total: number
+}) {
+  const field = useRef<HTMLInputElement>(null)
+  const picked = filter.tags.length + filter.priorities.length + (filter.overdue ? 1 : 0)
+  const on = isFiltering(filter)
+  return (
+    <div className="filter" role="search" aria-label="Filtrar tarefas">
+      <div className="filter-text">
+        <Search size={16} aria-hidden />
+        <input
+          ref={field} className="input" type="search" value={filter.text} placeholder="Filtrar por título"
+          aria-label="Filtrar tarefas por título" aria-keyshortcuts="/" title="Filtrar por título (/)"
+          onChange={(e) => onChange({ ...filter, text: e.target.value })}
+        />
+      </div>
+      <Menu
+        label={picked ? `Filtrar: ${picked} ${picked === 1 ? 'ligado' : 'ligados'}` : 'Filtrar'} title="Filtrar por etiqueta, prioridade ou atraso"
+        className={picked ? 'btn filter-on' : 'btn'}
+        trigger={<><ListFilter size={16} /> Filtrar{picked > 0 && <span className="num">{picked}</span>}</>}
+        items={[
+          ...tags.map((t) => ({
+            label: t, icon: <Tag size={16} />, checked: filter.tags.includes(t),
+            onSelect: () => onChange({ ...filter, tags: toggle(filter.tags, t) }),
+          })),
+          ...(tags.length ? ['separator' as const] : []),
+          ...PRIORITIES.map((p) => ({
+            label: p.label, icon: <PriorityFlag value={p.value} />, checked: filter.priorities.includes(p.value),
+            onSelect: () => onChange({ ...filter, priorities: toggle(filter.priorities, p.value) }),
+          })),
+          'separator',
+          { label: 'Só atrasadas', icon: <CircleAlert size={16} />, checked: filter.overdue, onSelect: () => onChange({ ...filter, overdue: !filter.overdue }) },
+        ]}
+      />
+      {/* Sempre na página, para o leitor de tela ouvir quando o número muda. */}
+      <span className="filter-count num" role="status">{on && `${shown} de ${total}`}<span className="sr-only">{on && ' tarefas'}</span></span>
+      {on && (
+        <button
+          type="button" className="btn btn-ghost"
+          onClick={() => {
+            onChange(NO_FILTER)
+            // O botão some: o foco vai para o campo, em vez de cair no começo da página.
+            field.current!.focus()
+          }}
+        >
+          Limpar
+        </button>
+      )}
+    </div>
   )
 }
 

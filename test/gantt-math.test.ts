@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fromDay, toDay } from '../src/dates.ts'
-import { diffDates, dragPatch, headerSegments, taskSpan, timeRange, weekday } from '../src/gantt-math.ts'
+import {
+  barBox, diffDates, dragPatch, headerSegments, isMilestone, MILESTONE, outside, taskSpan, timeRange, weekday,
+} from '../src/gantt-math.ts'
 
 const both = { start_date: '2026-12-10', due_date: '2026-12-12' }
 const onlyDue = { start_date: null, due_date: '2026-12-31' }
@@ -33,6 +35,44 @@ test('redimensionar muda uma ponta, com mínimo de 1 dia, e completa a data que 
   assert.deepEqual(dragPatch(onlyStart, 'end', 1), { due_date: '2027-01-01' })
   // Encolher o que já tem 1 dia não muda nada, então não inventa início.
   assert.deepEqual(dragPatch(onlyDue, 'start', 3), {})
+})
+
+test('marco é a tarefa só com prazo, e arrastá-lo muda só o prazo', () => {
+  assert.equal(isMilestone(onlyDue), true)
+  assert.equal(isMilestone(onlyStart), false)
+  assert.equal(isMilestone(both), false)
+  assert.equal(isMilestone({ start_date: null, due_date: null }), false)
+  assert.deepEqual(dragPatch(onlyDue, 'move', -2), { due_date: '2026-12-29' })
+})
+
+test('caixa: a barra é cortada na faixa e o marco fica no meio do dia, com a mesma largura em todo zoom', () => {
+  const range = span('2026-12-01', '2026-12-31')
+  assert.deepEqual(barBox(span('2026-12-10', '2026-12-12'), range, 40), { left: 9 * 40 + 1, width: 3 * 40 - 2 })
+  // Começa antes e termina depois da faixa: ocupa a faixa inteira.
+  assert.deepEqual(barBox(span('2026-11-01', '2027-02-01'), range, 16), { left: 1, width: 31 * 16 - 2 })
+  // 1 dia no zoom Mês (5 px) ainda dá para pegar.
+  assert.equal(barBox(span('2026-12-10', '2026-12-10'), range, 5).width, 6)
+  for (const px of [40, 16, 5]) {
+    const box = barBox(taskSpan(onlyDue)!, range, px, true)
+    assert.equal(box.width, MILESTONE)
+    assert.equal(box.left + box.width / 2, 30.5 * px)
+  }
+})
+
+test('fora da área: o lado para onde a seta aponta; encostar na borda já é estar fora', () => {
+  const area = { left: 260, right: 1000 }
+  assert.equal(outside({ left: 100, right: 259 }, area), 'before')
+  assert.equal(outside({ left: 100, right: 260 }, area), 'before')
+  assert.equal(outside({ left: 100, right: 261 }, area), null)
+  assert.equal(outside({ left: 300, right: 400 }, area), null)
+  assert.equal(outside({ left: 999, right: 1200 }, area), null)
+  assert.equal(outside({ left: 1000, right: 1200 }, area), 'after')
+  // Em dias: a tarefa que termina na véspera da faixa desenhada ou começa no dia seguinte a ela.
+  const days = (s: { start: number; end: number }) => ({ left: s.start, right: s.end + 1 })
+  const range = days(span('2026-12-01', '2026-12-31'))
+  assert.equal(outside(days(span('2026-11-20', '2026-11-30')), range), 'before')
+  assert.equal(outside(days(span('2026-11-20', '2026-12-01')), range), null)
+  assert.equal(outside(days(span('2027-01-01', '2027-01-01')), range), 'after')
 })
 
 test('arraste não sai dos anos de 4 dígitos', () => {

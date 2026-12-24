@@ -28,6 +28,12 @@
 
 .bd-tags, .bd-meta { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
 .bd-tags { gap: 4px; }
+/* Etiqueta do cartão: botão que liga o filtro dela. */
+.bd-tags > button { position: relative; background: none; cursor: pointer; transition: border-color var(--ease), color var(--ease); }
+@media (hover: hover) { .bd-tags > button:hover { border-color: var(--accent); color: var(--accent); } }
+.bd-tags > button:active { background: var(--pressed); color: var(--accent); transition-duration: 0s; }
+/* No dedo, a área de toque cresce para cima e para baixo até var(--tap) (a etiqueta tem 21px), sem engordar o cartão. */
+@media (pointer: coarse) { .bd-tags > button::before { content: ''; position: absolute; inset: calc((21px - var(--tap)) / 2) 0; } }
 .bd-meta { gap: 4px 12px; color: var(--ink-dim); font: 400 12px/18px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .bd-meta > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .bd-meta > .bd-late { color: var(--danger); font-weight: 600; }
@@ -42,6 +48,10 @@
   .bd-list > .bd-card > .bd-title { padding-right: 30px; }
 }
 
+/* Cartão ainda não gravado: esmaecido e tracejado, com a palavra "enviando" ou "sem conexão". Não responde ao mouse nem ao dedo. */
+.bd-list > .bd-pending { border-style: dashed; pointer-events: none; }
+.bd-pending > .bd-title { color: var(--ink-dim); }
+
 /* A lacuna é o próprio cartão (ou coluna) esvaziado, por isso tem o tamanho exato do que vai cair ali. Usa opacity
    porque visibility tiraria o foco do teclado no meio do arraste. */
 .bd-gap, .bd-list > .bd-gap:hover { border: 1px dashed var(--accent); background: var(--accent-dim); }
@@ -51,7 +61,12 @@
 .bd-card.bd-lift { rotate: 1.5deg; }
 .bd-col.bd-lift { background: var(--bg); }
 
-.bd-add { justify-content: flex-start; flex: none; margin-top: 4px; padding: 0 8px; font-size: 12px; font-weight: 400; }
+.bd-add, .bd-more > .btn { justify-content: flex-start; padding: 0 8px; font-size: 12px; font-weight: 400; }
+.bd-add { flex: none; margin-top: 4px; }
+/* "Mostrar N anteriores", no fim da coluna concluída. O contorno de foco vai para dentro: a rolagem da lista o cortaria. */
+.bd-more { margin-top: 8px; }
+.bd-more > .btn { width: 100%; }
+.bd-more > .btn:focus-visible { outline-offset: -2px; }
 .bd-composer { flex: none; margin-top: 5px; padding: 3px 0; border-color: var(--accent); }
 .bd-composer > textarea:focus-visible { outline: none; }
 .bd-new { flex: 0 0 200px; padding-top: 6px; }

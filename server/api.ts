@@ -171,6 +171,13 @@ export function createApi(db: DatabaseSync) {
     return row.p
   }
 
+  // Uma instrução só acerta a data de conclusão: quem está em coluna concluída sem data ganha agora, quem saiu perde.
+  // Quem já tinha data e continua concluída não entra no WHERE, então não muda.
+  // ponytail: olha todas as tarefas do banco a cada mudança de coluna; restringir ao espaço se a medida com 1.000 pedir.
+  const syncDone = db.prepare(`
+    UPDATE tasks SET done_at = CASE WHEN done_at IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END
+    WHERE (done_at IS NULL) = (SELECT done FROM statuses WHERE id = tasks.status_id)`)
+
   /** Regras que cruzam campos de uma tarefa. */
   function checkTask(t: Row) {
     if (t.start_date && t.due_date && t.start_date > t.due_date) bad('O início precisa ser antes do prazo.')
@@ -201,6 +208,7 @@ export function createApi(db: DatabaseSync) {
         insert('statuses', { space_id: newId, name, color: c, done, position }),
       )
     }
+    if (table === 'tasks') syncDone.run()
     return present(table, get(table, newId))
   }
 
@@ -225,6 +233,7 @@ export function createApi(db: DatabaseSync) {
       const sql = `UPDATE ${table} SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`
       db.prepare(sql).run(...Object.values(row), rowId)
     }
+    if (row.status_id !== undefined || row.done !== undefined) syncDone.run()
     return present(table, get(table, rowId))
   }
 
@@ -239,7 +248,29 @@ export function createApi(db: DatabaseSync) {
       db.prepare('UPDATE tasks SET status_id = ? WHERE id = ?').run(scope, rowId)
     }
     place(table, rowId, scope, before)
+    if (table === 'tasks') syncDone.run()
     return present(table, get(table, rowId))
+  }
+
+  /** Leva a tarefa para o fim de uma coluna de outro espaço: a pedida ou a primeira não concluída. */
+  function moveSpace(rowId: number, body: Body) {
+    const current = get('tasks', rowId)
+    const spaceId = id(body.space_id) as number
+    if (!db.prepare('SELECT 1 FROM spaces WHERE id = ?').get(spaceId)) throw new HttpError(404, 'O espaço de destino não existe mais.')
+    let statusId = current.status_id as number
+    if (body.status_id !== undefined) {
+      statusId = id(body.status_id) as number
+      if (get('statuses', statusId).space_id !== spaceId) bad('A coluna é de outro espaço.')
+    } else if (spaceId !== current.space_id) {
+      const first = db.prepare('SELECT id FROM statuses WHERE space_id = ? ORDER BY done, position, id LIMIT 1').get(spaceId)
+      statusId = (first ?? bad('O espaço de destino não tem colunas.')).id as number
+    }
+    if (statusId !== current.status_id) {
+      db.prepare('UPDATE tasks SET space_id = ?, status_id = ?, position = ? WHERE id = ?')
+        .run(spaceId, statusId, nextPosition('tasks', statusId), rowId)
+      syncDone.run()
+    }
+    return present('tasks', get('tasks', rowId))
   }
 
   function remove(table: Table, rowId: number, query: URLSearchParams) {
@@ -254,6 +285,7 @@ export function createApi(db: DatabaseSync) {
         let position = nextPosition('tasks', target)
         const upd = db.prepare('UPDATE tasks SET status_id = ?, position = ? WHERE id = ?')
         for (const t of tasks) upd.run(target, position++, t.id!)
+        syncDone.run()
       }
     }
     db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(rowId)
@@ -281,6 +313,7 @@ export function createApi(db: DatabaseSync) {
     if (!/^\d{1,15}$/.test(rawId)) throw new HttpError(404, 'Rota não encontrada.')
     const rowId = Number(rawId)
     if (action === 'move' && method === 'POST' && SCOPE[table]) return move(table, rowId, body)
+    if (action === 'move-space' && method === 'POST' && table === 'tasks') return moveSpace(rowId, body)
     if (action !== undefined) throw new HttpError(404, 'Rota não encontrada.')
     if (method === 'GET' && table === 'spaces') return spaceData(rowId)
     if (method === 'GET' && table === 'docs') return get('docs', rowId)

@@ -20,7 +20,8 @@ export function parse(hash: string): Route {
 
 export function href({ spaceId, tab, itemId }: Partial<Route>): string {
   if (!spaceId) return '#/'
-  return `#/e/${spaceId}/${tab ?? 'quadro'}${itemId ? `/${itemId}` : ''}`
+  // Id negativo é de tarefa ainda não gravada (LocalTask em store.ts): não tem endereço, e por isso não abre.
+  return `#/e/${spaceId}/${tab ?? 'quadro'}${itemId && itemId > 0 ? `/${itemId}` : ''}`
 }
 
 export function go(route: Partial<Route>, opts: { replace?: boolean } = {}) {

@@ -4,20 +4,19 @@ import {
 } from 'lucide-react'
 import {
   useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type MouseEvent,
+  type ChangeEvent, type MouseEvent,
 } from 'react'
 import { flushSync } from 'react-dom'
 import type { Doc, DocMeta } from '../../shared/types.ts'
 import { formatDue, today } from '../dates.ts'
 import { useDraft } from '../draft.ts'
+import { plain } from '../filter.ts'
 import { renderMarkdown } from '../markdown.ts'
-import {
-  continueList, fileName, indentList, insertLink, pasteLink, toggleCode, toggleLines, toggleTask, toggleWrap, type Edit,
-} from '../md-edit.ts'
+import { MD_KEYS, mdArea, runMd, type MdCommand } from '../md-area.ts'
+import { fileName, toggleCode, toggleLines, toggleTask } from '../md-edit.ts'
 import { go, href } from '../router.ts'
 import { copyTitle, type SpaceStore } from '../store.ts'
-import { confirmDialog, EmptyState, IconButton, Menu, recall, remember, toast } from '../ui.tsx'
-import { copyText } from './Bookmarks.tsx'
+import { confirmDialog, copyText, EmptyState, IconButton, Menu, recall, remember, toast } from '../ui.tsx'
 import './Docs.css'
 
 const MAX_CONTENT = 2_000_000
@@ -61,6 +60,17 @@ export function Docs({ store, docId }: { store: SpaceStore; docId: number | null
   const fileInput = useRef<HTMLInputElement>(null)
   // Por título: ordenada por alteração, a lista pularia a cada gravação automática.
   const sorted = useMemo(() => docs.toSorted((a, b) => collator.compare(a.title, b.title) || a.id - b.id), [docs])
+  // Filtro por título, sem acento nem caixa. Com poucos docs o campo só ocuparia lugar (e some junto com o filtro).
+  const [query, setQuery] = useState('')
+  const canFilter = docs.length > 8
+  const shown = useMemo(() => {
+    const words = canFilter ? plain(query).split(/\s+/).filter(Boolean) : []
+    if (!words.length) return sorted
+    return sorted.filter((d) => {
+      const title = plain(d.title)
+      return words.every((w) => title.includes(w))
+    })
+  }, [sorted, canFilter, query])
 
   const latestId = docs[0]?.id
   useEffect(() => {
@@ -134,16 +144,30 @@ export function Docs({ store, docId }: { store: SpaceStore; docId: number | null
             <IconButton label="Importar arquivos .md" disabled={busy} onClick={() => fileInput.current!.click()}><FileUp size={18} /></IconButton>
             {picker}
           </div>
-          <ul className="docs-list">
-            {sorted.map((d) => (
-              <li key={d.id}>
-                <a className="docs-item" href={href({ spaceId, tab: 'docs', itemId: d.id })} aria-current={d.id === docId ? 'page' : undefined}>
-                  <span className="docs-item-title">{d.title}</span>
-                  <time className="docs-item-when num" dateTime={d.updated_at}>{formatWhen(d.updated_at)}</time>
-                </a>
-              </li>
-            ))}
-          </ul>
+          {canFilter && (
+            <div className="docs-filter">
+              {/* O único type="search" da tela: é ele que a tecla "/" foca (ouvinte de atalhos do App). */}
+              <input
+                className="input" type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filtrar por título" aria-label="Filtrar docs por título"
+              />
+              <p className="sr-only" role="status">{query.trim() && `${shown.length} de ${docs.length} docs`}</p>
+            </div>
+          )}
+          {sorted.length > 0 && !shown.length ? (
+            <p className="docs-none muted">Nenhum doc com “{query.trim()}” no título.</p>
+          ) : (
+            <ul className="docs-list">
+              {shown.map((d) => (
+                <li key={d.id}>
+                  <a className="docs-item" href={href({ spaceId, tab: 'docs', itemId: d.id })} aria-current={d.id === docId ? 'page' : undefined}>
+                    <span className="docs-item-title">{d.title}</span>
+                    <time className="docs-item-when num" dateTime={d.updated_at}>{formatWhen(d.updated_at)}</time>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
         </nav>
       )}
       {docId !== null && <DocPane key={docId} store={store} id={docId} isNew={docId === newId} wide={wide} />}
@@ -192,32 +216,18 @@ const MODES: { value: Mode; label: string; icon: typeof Eye }[] = [
 ]
 const MODE_KEY = 'modo-docs'
 
-type Command = (text: string, start: number, end: number) => Edit
-const COMMANDS: { label: string; icon: typeof Bold; key?: string; run: Command }[] = [
-  { label: 'Negrito', icon: Bold, key: 'b', run: (t, s, e) => toggleWrap(t, s, e, '**') },
-  { label: 'Itálico', icon: Italic, key: 'i', run: (t, s, e) => toggleWrap(t, s, e, '*') },
+// Os atalhos de teclado (key) e o que cada um faz moram em md-area.ts, que a descrição da tarefa também usa.
+const COMMANDS: { label: string; icon: typeof Bold; key?: keyof typeof MD_KEYS; run: MdCommand }[] = [
+  { label: 'Negrito', icon: Bold, key: 'b', run: MD_KEYS.b },
+  { label: 'Itálico', icon: Italic, key: 'i', run: MD_KEYS.i },
   { label: 'Título', icon: Heading, run: (t, s, e) => toggleLines(t, s, e, 'heading') },
   { label: 'Lista', icon: List, run: (t, s, e) => toggleLines(t, s, e, 'list') },
   { label: 'Lista de tarefas', icon: ListTodo, run: (t, s, e) => toggleLines(t, s, e, 'task') },
-  { label: 'Link', icon: Link, key: 'k', run: insertLink },
+  { label: 'Link', icon: Link, key: 'k', run: MD_KEYS.k },
   { label: 'Código', icon: Code, run: toggleCode },
   { label: 'Citação', icon: TextQuote, run: (t, s, e) => toggleLines(t, s, e, 'quote') },
 ]
 const MOD = /Mac|iP(hone|ad)/.test(navigator.userAgent) ? '⌘' : 'Ctrl+'
-
-/** execCommand é antigo, mas é o único jeito de mexer no texto sem apagar o histórico do Ctrl+Z. */
-function applyEdit(el: HTMLTextAreaElement, { from, to, insert, start, end }: Edit) {
-  el.focus()
-  el.setSelectionRange(from, to)
-  const done =
-    el.value.slice(from, to) === insert ||
-    (insert ? document.execCommand('insertText', false, insert) : document.execCommand('delete'))
-  if (!done) {
-    el.setRangeText(insert, from, to)
-    el.dispatchEvent(new Event('input', { bubbles: true }))
-  }
-  el.setSelectionRange(start, end)
-}
 
 function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNew: boolean; wide: boolean }) {
   const { id } = doc
@@ -389,29 +399,6 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
     titleInput.current!.select()
   }, [isNew])
 
-  /** false = o comando não se aplica aqui, e a tecla faz o de sempre. */
-  function run(command: (text: string, start: number, end: number) => Edit | null): boolean {
-    const el = textarea.current!
-    const edit = command(el.value, el.selectionStart, el.selectionEnd)
-    if (edit) applyEdit(el, edit)
-    return edit !== null
-  }
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.nativeEvent.isComposing || e.altKey) return
-    const mod = e.ctrlKey || e.metaKey
-    const shortcut = mod && !e.shiftKey ? COMMANDS.find((c) => c.key === e.key.toLowerCase()) : undefined
-    const handled = shortcut
-      ? run(shortcut.run)
-      : !mod && e.key === 'Tab'
-        ? run((t, s, end) => indentList(t, s, end, e.shiftKey))
-        : !mod && !e.shiftKey && e.key === 'Enter' && run(continueList)
-    if (handled) e.preventDefault()
-  }
-  function onPaste(e: ClipboardEvent) {
-    const clip = e.clipboardData.getData('text/plain')
-    if (run((t, s, end) => pasteLink(t, s, end, clip))) e.preventDefault()
-  }
-
   const showPreview = mode !== 'edit'
   const deferred = useDeferredValue(content.text)
   const html = useMemo(() => ({ __html: showPreview ? renderMarkdown(deferred, { checkable: true }) : '' }), [showPreview, deferred])
@@ -485,7 +472,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
               key={label} label={key ? `${label} (${MOD}${key.toUpperCase()})` : label}
               // Sem isto o clique tiraria o foco do texto (e fecharia o teclado do celular).
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => run(command)}
+              onClick={() => runMd(textarea.current!, command)}
             >
               <Icon size={17} />
             </IconButton>
@@ -512,7 +499,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
         {/* Fica montada (só escondida) ao visualizar, para não perder o Ctrl+Z nem a posição. */}
         <textarea
           ref={textarea} className="docs-text" hidden={mode === 'view'} value={content.text}
-          onChange={(e) => content.setText(e.target.value)} onBlur={content.flush} onKeyDown={onKeyDown} onPaste={onPaste}
+          onChange={(e) => content.setText(e.target.value)} onBlur={content.flush} onKeyDown={mdArea.onKeyDown} onPaste={mdArea.onPaste}
           aria-label="Texto do doc em Markdown" placeholder="Escreva em Markdown…"
         />
         {showPreview && (

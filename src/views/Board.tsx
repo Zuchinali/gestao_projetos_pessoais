@@ -5,17 +5,20 @@ import {
 } from '@dnd-kit/core'
 import {
   arrayMove, horizontalListSortingStrategy, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy,
+  type SortingStrategy,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
   ArrowLeft, ArrowRight, ArrowUpToLine, CalendarDays, ListChecks, Maximize2, MoreHorizontal, Pencil, Plus, TextAlignStart, Trash2,
 } from 'lucide-react'
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import type { Status, Task } from '../../shared/types.ts'
+import { useNet } from '../api.ts'
 import { formatDate, formatDue, isOverdue } from '../dates.ts'
 import { go } from '../router.ts'
-import { moveBefore, type SpaceStore } from '../store.ts'
-import { announce, ColorPicker, colorVar, confirmDialog, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES } from '../ui.tsx'
+import { moveBefore, type LocalTask, type SpaceStore, type TaskViewProps } from '../store.ts'
+import { announce, ColorPicker, colorVar, confirmDialog, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES, toast } from '../ui.tsx'
+import { taskActions } from './task-actions.tsx'
 import { confirmRemoveTask, GrowText, InlineInput, isEnter, leftWindow, PriorityFlag, priorityItems } from './TaskPanel.tsx'
 import './Board.css'
 
@@ -80,17 +83,38 @@ const DROP: DropAnimation | null = matchMedia('(prefers-reduced-motion: reduce)'
 
 /** Onde a tarefa ficaria: na coluna, antes de `beforeId` (null = no fim). */
 type Place = { id: number; statusId: number; beforeId: number | null }
-type Columns = Map<number, Task[]>
+type Columns = Map<number, LocalTask[]>
+
+/** Quantas tarefas a coluna concluída mostra de início, e quantas mais a cada "Mostrar N anteriores". */
+const PAGE = 30
+/** Na coluna concluída os cartões não abrem espaço para o que é arrastado: lá a ordem é a da conclusão. */
+const noSort: SortingStrategy = () => null
+
+/**
+ * Os cartões de uma coluna. Na concluída a ordem é a da conclusão, a mais recente em cima; `arriving` é o cartão que o
+ * arraste está trazendo de coluna não concluída (ainda sem data de conclusão): entra em cima, onde vai ficar ao ser solto.
+ * Quem vem de outra coluna concluída mantém a data e, com ela, o lugar.
+ */
+function cardsOf(list: LocalTask[], status: Status, arriving?: number) {
+  const cards = list.filter((t) => t.status_id === status.id)
+  if (!status.done) return cards
+  // Datas ISO: a ordem do texto é a do tempo. '~' vem depois de qualquer data.
+  const key = (t: Task) => (t.id === arriving ? '~' : (t.done_at ?? ''))
+  return cards.sort((a, b) => (key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : 0))
+}
 
 const columnOf = (columns: Columns, id: UniqueIdentifier) =>
   isCol(id) ? Number(id.slice(1)) : [...columns].find(([, list]) => list.some((t) => t.id === id))?.[0]
 
-function dropPlace(columns: Columns, active: Active, over: Over | null): Place | null {
+function dropPlace(columns: Columns, statuses: Status[], active: Active, over: Over | null): Place | null {
   const id = Number(active.id)
   const from = columnOf(columns, id)
   const to = over ? columnOf(columns, over.id) : from
   const ids = to === undefined ? undefined : columns.get(to)?.map((t) => t.id)
   if (from === undefined || to === undefined || !ids) return null
+  // Coluna concluída: vale a ordem da conclusão, não o ponto onde o cartão foi solto. Quem chega entra em cima; quem
+  // já é dela fica onde está.
+  if (statuses.find((s) => s.id === to)?.done) return { id, statusId: to, beforeId: (from === to ? ids[ids.indexOf(id) + 1] : ids[0]) ?? null }
   let at = over ? ids.indexOf(Number(over.id)) : -1
   if (from === to) {
     const order = at < 0 ? ids : arrayMove(ids, ids.indexOf(id), at)
@@ -102,18 +126,35 @@ function dropPlace(columns: Columns, active: Active, over: Over | null): Place |
   return { id, statusId: to, beforeId: ids[at] ?? null }
 }
 
-export function Board({ store }: { store: SpaceStore }) {
-  const { statuses, tasks } = store.data
+// Onde estava a rolagem horizontal de cada quadro (chave: id do espaço) e a vertical de cada coluna (chave: colId).
+// Só na memória: vale ao trocar de aba ou de espaço e voltar, não ao recarregar a página.
+const scrolls = new Map<UniqueIdentifier, number>()
+function useKeepScroll(ref: RefObject<HTMLElement | null>, key: UniqueIdentifier, side: 'scrollLeft' | 'scrollTop') {
+  // Layout, e não useEffect: na saída o elemento ainda está na página (fora dela a rolagem lê 0), e na entrada a
+  // rolagem volta antes do primeiro desenho.
+  useLayoutEffect(() => {
+    const el = ref.current!
+    const saved = scrolls.get(key)
+    if (saved) el[side] = saved
+    return () => void scrolls.set(key, el[side])
+  }, [ref, key, side])
+}
+
+export function Board({ store, tasks, filtering, onTag }: TaskViewProps) {
+  const { statuses } = store.data
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null)
   // Enquanto o cartão está em outra coluna, a cópia local é só o lugar dele, aplicado sobre os dados do momento.
   // Assim uma recarga no meio do arraste não quebra nada, e ao soltar a store repete exatamente a mesma conta.
   const [place, setPlace] = useState<Place | null>(null)
   const [newColumn, setNewColumn] = useState<string | null>(null)
   const board = useRef<HTMLDivElement>(null)
+  useKeepScroll(board, store.spaceId, 'scrollLeft')
 
   const columns: Columns = useMemo(() => {
     const list = place ? moveBefore(tasks, place.id, place.beforeId, { status_id: place.statusId }) : tasks
-    return new Map(statuses.map((s) => [s.id, list.filter((t) => t.status_id === s.id)]))
+    const moved = place && tasks.find((t) => t.id === place.id)
+    const arriving = moved && moved.status_id !== place.statusId && !moved.done_at ? place.id : undefined
+    return new Map(statuses.map((s) => [s.id, cardsOf(list, s, arriving)]))
   }, [statuses, tasks, place])
 
   const sensors = useSensors(useSensor(MouseSensor, MOUSE), useSensor(TouchSensor, TOUCH), useSensor(KeyboardSensor, KEYBOARD))
@@ -124,7 +165,7 @@ export function Board({ store }: { store: SpaceStore }) {
 
   function onDragOver({ active, over }: DragOverEvent) {
     if (isCol(active.id)) return
-    const next = dropPlace(columns, active, over)
+    const next = dropPlace(columns, statuses, active, over)
     // Dentro da coluna quem abre espaço é o próprio sortable.
     if (next && next.statusId !== columnOf(columns, active.id)) setPlace(next)
   }
@@ -137,10 +178,16 @@ export function Board({ store }: { store: SpaceStore }) {
       if (from < 0 || to < 0 || from === to) return
       return void store.moveStatus(statuses[from]!.id, arrayMove(statuses, from, to)[to + 1]?.id ?? null)
     }
-    const next = dropPlace(columns, active, over)
+    const next = dropPlace(columns, statuses, active, over)
     if (!next) return
     const column = tasks.filter((t) => t.status_id === next.statusId)
     const at = column.findIndex((t) => t.id === next.id)
+    // Coluna concluída: quem já é dela não muda de lugar. Quem chega vai para o fim da ordem manual, como ao concluir
+    // pelo menu, e aparece em cima pela data de conclusão.
+    if (statuses.find((s) => s.id === next.statusId)?.done) {
+      if (at < 0) void store.moveTask(next.id, next.statusId, null)
+      return
+    }
     if (at >= 0 && (column[at + 1]?.id ?? null) === next.beforeId) return
     void store.moveTask(next.id, next.statusId, next.beforeId)
   }
@@ -152,7 +199,7 @@ export function Board({ store }: { store: SpaceStore }) {
       const at = statuses.findIndex((s) => colId(s.id) === over?.id)
       return at < 0 ? '' : `posição ${at + 1} de ${statuses.length}`
     }
-    const to = dropPlace(columns, active, over)
+    const to = dropPlace(columns, statuses, active, over)
     if (!to) return ''
     const others = columns.get(to.statusId)!.filter((t) => t.id !== to.id)
     const at = to.beforeId === null ? others.length : others.findIndex((t) => t.id === to.beforeId)
@@ -208,7 +255,7 @@ export function Board({ store }: { store: SpaceStore }) {
     >
       <div ref={board} className={activeId === null ? 'bd' : 'bd bd-dragging'} onKeyDown={onArrow}>
         <SortableContext items={statuses.map((s) => colId(s.id))} strategy={horizontalListSortingStrategy}>
-          {statuses.map((s, i) => <Column key={s.id} store={store} status={s} index={i} tasks={columns.get(s.id)!} />)}
+          {statuses.map((s, i) => <Column key={s.id} store={store} status={s} index={i} tasks={columns.get(s.id)!} filtering={filtering} keep={place?.id} onTag={onTag} />)}
         </SortableContext>
         <div className="bd-new">
           {newColumn === null ? (
@@ -247,33 +294,46 @@ const StatusName = ({ status }: { status: Status }) => (
   <span className="status" style={colorVar(status.color)}><span>{status.name}</span></span>
 )
 
-function Column({ store, status, index, tasks }: { store: SpaceStore; status: Status; index: number; tasks: Task[] }) {
+function Column({ store, status, index, tasks, filtering, keep, onTag }: {
+  store: SpaceStore; status: Status; index: number; tasks: LocalTask[]; filtering: boolean; keep?: number; onTag: (tag: string) => void
+}) {
   const { statuses } = store.data
   const [renaming, setRenaming] = useState(false)
   const [removing, setRemoving] = useState(false)
   /** Texto da nova tarefa; null = campo fechado. */
   const [draft, setDraft] = useState<string | null>(null)
+  /** Coluna concluída: só as últimas ficam na tela; o botão no fim da lista abre mais um tanto. O contador segue com o total. */
+  const [limit, setLimit] = useState(PAGE)
+  // O cartão que está sendo arrastado fica na tela mesmo além do limite: desmontá-lo no meio cancelaria o arraste.
+  const shown = status.done ? tasks.filter((t, i) => i < limit || t.id === keep) : tasks
+  /** A coluna inteira: com filtro ligado, `tasks` são só as que aparecem. */
+  const total = store.data.tasks.filter((t) => t.status_id === status.id).length
+  const more = Math.min(PAGE, tasks.length - shown.length)
   const list = useRef<HTMLUListElement>(null)
+  useKeepScroll(list, colId(status.id), 'scrollTop')
   const { setNodeRef, setActivatorNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
     id: colId(status.id),
     attributes: { roleDescription: 'coluna' },
   })
 
-  // A tarefa recém-criada entra no fim: mantém o fim à vista.
+  // A tarefa recém-criada entra no fim (na coluna concluída, em cima): mantém esse lado à vista.
   const composing = draft !== null
   useEffect(() => {
-    if (composing) list.current!.scrollTop = list.current!.scrollHeight
-  }, [composing, tasks.length])
+    if (composing) list.current!.scrollTop = status.done ? 0 : list.current!.scrollHeight
+  }, [composing, tasks.length, status.done])
 
   async function create(next: string | null) {
     const title = draft?.trim()
     setDraft(next)
     // Recusada: devolve o texto ao campo, sem apagar o que já foi digitado depois.
-    if (title && !(await store.createTask({ status_id: status.id, title }))) setDraft((d) => (d?.trim() ? `${title} ${d}` : title))
+    if (!title) return
+    const saving = store.createTask({ status_id: status.id, title })
+    if (filtering) toast(`Criada em ${status.name}. O filtro pode estar escondendo ela.`)
+    if (!(await saving)) setDraft((d) => (d?.trim() ? `${title} ${d}` : title))
   }
 
   async function remove() {
-    if (tasks.length) return setRemoving(true)
+    if (total) return setRemoving(true)
     const ok = await confirmDialog({ title: `Excluir "${status.name}"?`, message: 'A coluna está vazia. Nenhuma tarefa será apagada.', action: 'Excluir coluna' })
     if (ok) void store.removeStatus(status.id, null)
   }
@@ -327,9 +387,23 @@ function Column({ store, status, index, tasks }: { store: SpaceStore; status: St
         </span>
       </header>
 
-      <SortableContext id={colId(status.id)} items={tasks} strategy={verticalListSortingStrategy}>
+      <SortableContext id={colId(status.id)} items={shown} strategy={status.done ? noSort : verticalListSortingStrategy}>
         <ul ref={list} className="bd-list">
-          {tasks.map((t) => <Card key={t.id} store={store} task={t} status={status} />)}
+          {shown.map((t) => <Card key={t.id} store={store} task={t} status={status} onTag={onTag} />)}
+          {more > 0 && (
+            <li className="bd-more">
+              <button
+                type="button" className="btn btn-ghost"
+                onClick={() => {
+                  setLimit(limit + PAGE)
+                  // O botão desce ou some: o foco segue para o primeiro cartão que apareceu.
+                  requestAnimationFrame(() => list.current?.querySelectorAll<HTMLElement>('.bd-title')[limit]?.focus())
+                }}
+              >
+                {more === 1 ? 'Mostrar 1 anterior' : `Mostrar ${more} anteriores`}
+              </button>
+            </li>
+          )}
         </ul>
       </SortableContext>
 
@@ -353,7 +427,7 @@ function Column({ store, status, index, tasks }: { store: SpaceStore; status: St
           }}
         />
       )}
-      {removing && <RemoveColumn store={store} status={status} index={index} count={tasks.length} onClose={() => setRemoving(false)} />}
+      {removing && <RemoveColumn store={store} status={status} index={index} count={total} onClose={() => setRemoving(false)} />}
     </section>
   )
 }
@@ -389,26 +463,35 @@ function RemoveColumn({ store, status, index, count, onClose }: {
 
 // Botões dentro de algo arrastável: o toque neles não começa um arraste.
 const stop = (e: SyntheticEvent) => e.stopPropagation()
-const noDrag = { onMouseDown: stop, onTouchStart: stop, onKeyDown: stop }
+// No teclado só Espaço e Enter pegam o cartão: o resto segue viagem, para os atalhos do app (N, /, 1 a 4, ?) valerem aqui.
+const noDrag = { onMouseDown: stop, onTouchStart: stop, onKeyDown: (e: KeyboardEvent) => { if (e.key === ' ' || e.key === 'Enter') e.stopPropagation() } }
 /** O Espaço que pega ou solta não pode virar também um clique ao subir a tecla. */
 const noSpaceClick = (e: KeyboardEvent) => { if (e.key === ' ') e.preventDefault() }
 
-function Card({ store, task, status }: { store: SpaceStore; task: Task; status: Status }) {
+/** A palavra do cartão ainda não gravado. Componente à parte: só ele ouve a rede, não todos os cartões. */
+const Sending = () => <span className="bd-meta"><span>{useNet().offline ? 'sem conexão' : 'enviando'}</span></span>
+
+function Card({ store, task, status, onTag }: { store: SpaceStore; task: LocalTask; status: Status; onTag: (tag: string) => void }) {
+  // Ainda não gravado (id provisório): não abre, não tem menu, não é arrastado nem serve de alvo.
+  const { pending } = task
   const { setNodeRef, setActivatorNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
     id: task.id,
+    // Os dois: só `true` desligaria o arraste, e o cartão seguiria sendo alvo.
+    disabled: { draggable: pending, droppable: pending },
     attributes: { roleDescription: 'cartão' },
   })
   return (
     <li
-      ref={setNodeRef} className={isDragging ? 'bd-card bd-gap' : 'bd-card'} {...listeners}
+      ref={setNodeRef} className={`bd-card${isDragging ? ' bd-gap' : ''}${pending ? ' bd-pending' : ''}`} {...listeners}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      onClick={() => openTask(store, task)}
+      onClick={pending ? undefined : () => openTask(store, task)}
     >
       <button ref={setActivatorNodeRef} type="button" className="bd-title" data-task={task.id} {...attributes} onKeyUp={noSpaceClick}>
         <span>{task.title}</span>
       </button>
-      <CardInfo task={task} status={status} />
-      <CardMenu store={store} task={task} status={status} />
+      {pending && <Sending />}
+      <CardInfo task={task} status={status} onTag={pending ? undefined : onTag} />
+      {!pending && <CardMenu store={store} task={task} status={status} />}
     </li>
   )
 }
@@ -416,7 +499,8 @@ function Card({ store, task, status }: { store: SpaceStore; task: Task; status: 
 const openTask = (store: SpaceStore, task: Task) => go({ spaceId: store.spaceId, tab: 'quadro', itemId: task.id })
 
 // Memorizados: durante o arraste o dnd-kit redesenha a casca de todos os cartões, mas não o conteúdo.
-const CardInfo = memo(function CardInfo({ task, status }: { task: Task; status: Status | undefined }) {
+// Com `onTag`, cada etiqueta é um botão que liga o filtro dela (e desliga, se já estava ligado).
+const CardInfo = memo(function CardInfo({ task, status, onTag }: { task: Task; status: Status | undefined; onTag?: (tag: string) => void }) {
   const { start_date: start, due_date: due, subtasks } = task
   const late = isOverdue(task, status)
   const done = subtasks.filter((s) => s.done).length
@@ -426,7 +510,17 @@ const CardInfo = memo(function CardInfo({ task, status }: { task: Task; status: 
     <>
       {task.tags.length > 0 && (
         <span className="bd-tags">
-          {task.tags.map((t) => <span key={t} className="tag"><span>{t}</span></span>)}
+          {task.tags.map((t) => onTag ? (
+            // noDrag e o stop do clique: a etiqueta não começa arraste nem abre a tarefa.
+            <button
+              key={t} type="button" className="tag" title={`Filtrar por ${t}`} aria-label={`Filtrar por ${t}`} {...noDrag}
+              onClick={(e) => { e.stopPropagation(); onTag(t) }}
+            >
+              <span>{t}</span>
+            </button>
+          ) : (
+            <span key={t} className="tag"><span>{t}</span></span>
+          ))}
         </span>
       )}
       {(task.priority > 0 || start || due || subtasks.length > 0 || hasText) && (
@@ -459,9 +553,10 @@ function moveByMenu(store: SpaceStore, task: Task, to: Status, top = false) {
   const keyboard = document.activeElement?.matches(':focus-visible')
   void store.moveTask(task.id, to.id, top ? (others[0]?.id ?? null) : null)
   requestAnimationFrame(() => {
-    document.querySelector<HTMLElement>(`[data-task="${task.id}"]`)?.focus({ preventScroll: !keyboard })
+    document.querySelector<HTMLElement>(`button[data-task="${task.id}"]`)?.focus({ preventScroll: !keyboard })
     // Depois do foco: a mudança de foco cortaria um anúncio feito antes dela.
-    announce(`${task.title} movida para ${to.name}, posição ${top ? 1 : others.length + 1} de ${others.length + 1}`)
+    // Na coluna concluída o lugar é o da data de conclusão, não o fim: o anúncio não diz posição.
+    announce(`${task.title} movida para ${to.name}${to.done ? '' : `, posição ${top ? 1 : others.length + 1} de ${others.length + 1}`}`)
   })
 }
 
@@ -479,7 +574,8 @@ const CardMenu = memo(function CardMenu({ store, task, status }: { store: SpaceS
           'separator',
           {
             label: 'Mover para o topo', icon: <ArrowUpToLine size={16} />,
-            disabled: tasks.find((t) => t.status_id === status.id)?.id === task.id,
+            // Na coluna concluída a ordem é a da conclusão: não há topo para onde mover.
+            disabled: status.done || tasks.find((t) => t.status_id === status.id)?.id === task.id,
             onSelect: () => moveByMenu(store, task, status, true),
           },
           ...statuses.filter((s) => s.id !== status.id).map((s) => ({
@@ -487,6 +583,8 @@ const CardMenu = memo(function CardMenu({ store, task, status }: { store: SpaceS
             icon: <span className="dot" style={colorVar(s.color)} />,
             onSelect: () => moveByMenu(store, task, s),
           })),
+          'separator',
+          ...taskActions(store, task),
           'separator',
           { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemoveTask(task, store) },
         ]}

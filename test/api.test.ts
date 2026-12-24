@@ -141,6 +141,113 @@ test('excluir coluna exige destino e preserva as tarefas', async () => {
   assert.equal((await call('DELETE', `statuses/${statuses[1].id}`)).status, 400)
 })
 
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+const ANTIGA = '2020-01-01T00:00:00.000Z'
+const tarefa = (id: number) => db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as any
+const concluidaEm = (id: number) => tarefa(id).done_at
+
+test('data de conclusão: nasce com a coluna concluída, não muda ao reordenar e a tela não grava', async () => {
+  const { statuses, task } = await newSpace()
+  const [fazer, , feito] = statuses.map((s) => s.id)
+  const aberta = await task('aberta', 0, { done_at: ANTIGA })
+  assert.equal(aberta.done_at, null)
+  const pronta = await task('pronta', 2)
+  assert.match(pronta.done_at, ISO)
+  const outra = await task('outra', 2)
+
+  // Com uma data antiga dá para ver que nada a troca enquanto a tarefa continua concluída.
+  db.prepare('UPDATE tasks SET done_at = ? WHERE id = ?').run(ANTIGA, pronta.id)
+  await ok('POST', `tasks/${pronta.id}/move`, { status_id: feito, before_id: null })
+  await ok('POST', `tasks/${outra.id}/move`, { status_id: feito, before_id: pronta.id })
+  assert.equal((await ok('PATCH', `tasks/${pronta.id}`, { title: 'pronta!', done_at: null, status_id: feito })).done_at, ANTIGA)
+
+  assert.equal((await ok('POST', `tasks/${pronta.id}/move`, { status_id: fazer, before_id: null })).done_at, null)
+  assert.match((await ok('PATCH', `tasks/${pronta.id}`, { status_id: feito })).done_at, ISO)
+  assert.notEqual(concluidaEm(pronta.id), ANTIGA)
+  assert.equal((await ok('PATCH', `tasks/${pronta.id}`, { status_id: fazer })).done_at, null)
+  assert.match((await ok('POST', `tasks/${aberta.id}/move`, { status_id: feito, before_id: outra.id })).done_at, ISO)
+})
+
+test('data de conclusão: marcar, desmarcar e excluir coluna acertam as tarefas dela', async () => {
+  const { statuses, task } = await newSpace()
+  const [fazer, andamento, feito] = statuses.map((s) => s.id)
+  const [a, b, c] = [await task('a', 0), await task('b', 1), await task('c', 2)]
+  db.prepare('UPDATE tasks SET done_at = ? WHERE id = ?').run(ANTIGA, c.id)
+
+  await ok('PATCH', `statuses/${andamento}`, { done: true })
+  assert.match(concluidaEm(b.id), ISO)
+  assert.deepEqual([concluidaEm(a.id), concluidaEm(c.id)], [null, ANTIGA])
+  await ok('PATCH', `statuses/${andamento}`, { done: false })
+  assert.equal(concluidaEm(b.id), null)
+
+  await ok('DELETE', `statuses/${fazer}?move_to=${feito}`)
+  assert.match(concluidaEm(a.id), ISO)
+  assert.equal(concluidaEm(c.id), ANTIGA, 'quem já estava concluída não muda de data')
+  await ok('DELETE', `statuses/${feito}?move_to=${andamento}`)
+  assert.deepEqual([a, b, c].map((t) => concluidaEm(t.id)), [null, null, null])
+})
+
+test('mover para outro espaço: primeira coluna não concluída, coluna escolhida, fim da fila', async () => {
+  const one = await newSpace()
+  const two = await newSpace()
+  await two.task('já estava')
+  const t = await one.task('viajante', 1, { tags: ['x'], subtasks: [{ id: '1', title: 's', done: true }] })
+
+  const moved = await ok('POST', `tasks/${t.id}/move-space`, { space_id: two.space.id })
+  assert.deepEqual(
+    { ...moved, space_id: 0, status_id: 0, position: 0 },
+    { ...t, space_id: 0, status_id: 0, position: 0 },
+    'o resto da tarefa vai igual',
+  )
+  assert.deepEqual([moved.space_id, moved.status_id, moved.done_at], [two.space.id, two.statuses[0].id, null])
+  assert.deepEqual([await one.titles(1), await two.titles(0)], [[], ['já estava', 'viajante']])
+
+  // Mesmo espaço e mesma coluna (ou mesmo espaço sem coluna): nada muda.
+  assert.deepEqual(await ok('POST', `tasks/${t.id}/move-space`, { space_id: two.space.id, status_id: two.statuses[0].id }), moved)
+  assert.deepEqual(await ok('POST', `tasks/${t.id}/move-space`, { space_id: two.space.id }), moved)
+
+  const done = await ok('POST', `tasks/${t.id}/move-space`, { space_id: one.space.id, status_id: one.statuses[2].id })
+  assert.deepEqual([done.space_id, done.status_id], [one.space.id, one.statuses[2].id])
+  assert.match(done.done_at, ISO)
+
+  // Destino só com colunas concluídas: vai para a primeira.
+  for (const s of two.statuses) await ok('PATCH', `statuses/${s.id}`, { done: true })
+  const all = await ok('POST', `tasks/${t.id}/move-space`, { space_id: two.space.id })
+  assert.equal(all.status_id, two.statuses[0].id)
+})
+
+test('mover para outro espaço: coluna errada, espaço inexistente e corpo inválido não mexem na tarefa', async () => {
+  const one = await newSpace()
+  const two = await newSpace()
+  const t = await one.task('fica')
+  const tenta = (body: unknown, path = `tasks/${t.id}/move-space`) => call('POST', path, body)
+  const errada = await tenta({ space_id: two.space.id, status_id: one.statuses[1].id })
+  assert.deepEqual([errada.status, errada.data.error], [400, 'A coluna é de outro espaço.'])
+  const sumiu = await tenta({ space_id: 999_999 })
+  assert.deepEqual([sumiu.status, sumiu.data.error], [404, 'O espaço de destino não existe mais.'])
+  assert.equal((await tenta({})).status, 400)
+  assert.equal((await tenta({ space_id: 'dois' })).status, 400)
+  assert.equal((await tenta({ space_id: two.space.id, status_id: 999_999 })).status, 404)
+  assert.equal((await tenta({ space_id: two.space.id }, 'tasks/999999/move-space')).status, 404)
+  assert.equal((await tenta({ space_id: two.space.id }, `docs/${t.id}/move-space`)).status, 404)
+  const { space_id, status_id, position } = tarefa(t.id)
+  assert.deepEqual([space_id, status_id, position], [one.space.id, one.statuses[0].id, 0])
+  assert.deepEqual(await two.titles(0), [])
+})
+
+test('mover para outro espaço repetido com a mesma chave não duplica nem move de novo', async () => {
+  const one = await newSpace()
+  const two = await newSpace()
+  const t = await one.task('uma vez')
+  const send = () => call('POST', `tasks/${t.id}/move-space`, { space_id: two.space.id }, { 'idempotency-key': 'k-move-space' })
+  const first = await send()
+  assert.equal(first.status, 200)
+  // Entre a primeira e a repetição a tarefa foi para outra coluna: a repetição não a traz de volta.
+  await ok('POST', `tasks/${t.id}/move`, { status_id: two.statuses[1].id, before_id: null })
+  assert.deepEqual((await send()).data, first.data)
+  assert.deepEqual([await one.titles(0), await two.titles(0), await two.titles(1)], [[], [], ['uma vez']])
+})
+
 test('doc: conflito de versão não sobrescreve', async () => {
   const { space } = await newSpace()
   const doc = await ok('POST', 'docs', { space_id: space.id, title: 'Notas' })

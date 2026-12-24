@@ -319,6 +319,24 @@ export function toast(text: string, kind: Toast['kind'] = 'info', { action }: { 
   if (kind !== 'error') setTimeout(() => dismiss(id), action ? 8000 : 3500)
 }
 
+/** Copia para a área de transferência e avisa. */
+export async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast('Copiado.')
+  } catch {
+    // Sem https (celular acessando pelo IP da casa) navigator.clipboard não existe: vale o jeito antigo.
+    const area = document.createElement('textarea')
+    area.value = text
+    ;(document.querySelector('dialog[open]') ?? document.body).append(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    if (ok) toast('Copiado.')
+    else toast('Não deu para copiar.', 'error')
+  }
+}
+
 /** Diz `text` ao leitor de tela sem mostrar nada: "Movida para Em andamento, posição 2 de 5". */
 export function announce(text: string) {
   setOverlays({ said: { id: ++toastId, text } })

@@ -23,6 +23,33 @@ export function taskSpan({ start_date, due_date }: Dates): Span | null {
   return start && end ? { start: toDay(start), end: toDay(end) } : null
 }
 
+/** Marco: tarefa só com prazo. É desenhada como um losango no dia do prazo, e não como uma barra de 1 dia. */
+export const isMilestone = ({ start_date, due_date }: Dates) => !start_date && Boolean(due_date)
+
+/** Largura do losango do marco, em px: a mesma em qualquer zoom, para ele não sumir no zoom Mês. */
+export const MILESTONE = 16
+/** Posição de uma barra dentro da faixa desenhada, em px. */
+export type Box = { left: number; width: number }
+
+/** Onde desenhar: a barra cortada no que passa da faixa (com 1 px de respiro de cada lado), o marco no meio do dia dele. */
+export function barBox(span: Span, range: Span, px: number, milestone = false): Box {
+  if (milestone) return { left: (span.end - range.start + 0.5) * px - MILESTONE / 2, width: MILESTONE }
+  const from = clamp(span.start, range.start, range.end)
+  const to = clamp(span.end, range.start, range.end)
+  return { left: (from - range.start) * px + 1, width: Math.max(6, (to - from + 1) * px - 2) }
+}
+
+export type Side = 'before' | 'after'
+type Stretch = { left: number; right: number }
+/**
+ * De que lado da área fica o trecho que está inteiro fora dela: é para onde a seta da linha aponta. null = há um pedaço
+ * dentro. Serve para px (a barra e a parte visível da grade) e para dias (o intervalo e a faixa desenhada, com
+ * `right` = último dia + 1).
+ */
+export function outside(bar: Stretch, area: Stretch): Side | null {
+  return bar.right <= area.left ? 'before' : bar.left >= area.right ? 'after' : null
+}
+
 /** Só os campos que mudaram. */
 export function diffDates(from: Dates, to: Dates): Partial<Dates> {
   return {

@@ -65,6 +65,11 @@ export const MIGRATIONS: readonly string[] = [
     response TEXT NOT NULL
   ) STRICT;
   `,
+  // Data de conclusão. As que já estavam concluídas ficam com a melhor data que existe: a de criação.
+  `
+  ALTER TABLE tasks ADD COLUMN done_at TEXT;
+  UPDATE tasks SET done_at = created_at WHERE status_id IN (SELECT id FROM statuses WHERE done);
+  `,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length

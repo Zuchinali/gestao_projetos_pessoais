@@ -1,23 +1,14 @@
 import { BookmarkIcon, Copy, MoreHorizontal, Pencil, Plus, Search, SearchX, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { Bookmark } from '../../shared/types.ts'
+import { plain } from '../filter.ts'
 import { toUrl } from '../md-edit.ts'
 import type { SpaceStore } from '../store.ts'
-import { confirmDialog, Dialog, EmptyState, Field, Menu, toast } from '../ui.tsx'
+import { confirmDialog, copyText, Dialog, EmptyState, Field, Menu } from '../ui.tsx'
 import './Bookmarks.css'
 
-export async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    toast('Copiado.')
-  } catch {
-    toast('Não deu para copiar.', 'error')
-  }
-}
 
 const domainOf = (url: string) => new URL(url).hostname.replace(/^www\./, '')
-/** Sem acentos nem maiúsculas. */
-const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 /** http/https, "www." e a barra final não fazem um link ser outro. */
 const linkKey = (url: string) => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')
 
