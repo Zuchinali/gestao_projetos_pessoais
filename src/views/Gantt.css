@@ -1,0 +1,119 @@
+.gantt { --names: 260px; --row: max(38px, var(--tap)); --cell: 26px; position: relative; isolation: isolate; display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100%; }
+
+.gantt-tools { display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+
+/* A cor do status nunca aparece sem o nome dele. */
+.gantt-legend { display: flex; flex-wrap: wrap; gap: 0 16px; min-width: 0; margin: 0 0 0 auto; padding: 0; list-style: none; }
+.gantt-legend li { display: flex; min-width: 0; }
+
+/* Um só contêiner rola nas duas direções; nomes e datas ficam presos com sticky. */
+.gantt-scroll { position: relative; overflow: auto; overflow-anchor: none; overscroll-behavior-x: contain; background: var(--bg); scroll-padding: calc(var(--cell) * 2 + 8px) 8px 8px calc(var(--names) + 8px); }
+.gantt-canvas { position: relative; display: flex; flex-direction: column; width: calc(var(--names) + var(--lane)); min-height: 100%; }
+.gantt-canvas > * { flex: none; }
+/* Abaixo da última linha, continua a coluna de nomes: sem isto a grade apareceria por baixo dela ao rolar. */
+.gantt-canvas::after { content: ''; position: sticky; left: 0; z-index: 2; flex: 1 0 48px; width: var(--names); border-right: 1px solid var(--line); background: var(--bg); }
+
+.gantt-head { position: sticky; top: 0; z-index: 4; display: flex; border-bottom: 1px solid var(--line); background: var(--bg); }
+.gantt-corner { position: sticky; left: 0; z-index: 1; flex: none; display: flex; align-items: flex-end; width: var(--names); padding: 0 12px 4px; border-right: 1px solid var(--line); background: var(--bg); color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.gantt-dates { width: var(--lane); font-family: var(--font-mono); font-size: 12px; user-select: none; }
+.gantt-major, .gantt-minor { display: flex; height: var(--cell); }
+.gantt-cell { flex: none; width: calc(var(--px) * var(--days)); overflow: clip; line-height: var(--cell); white-space: nowrap; }
+.gantt-major .gantt-cell { border-left: 1px solid var(--line); font-weight: 600; }
+/* O mês fica à vista enquanto a grade rola: é ele que diz o período que está na tela. */
+.gantt-major .gantt-cell > span { position: sticky; left: calc(var(--names) + 8px); padding: 0 8px; }
+.gantt-minor .gantt-cell { color: var(--ink-dim); text-align: center; }
+.gantt-minor .now { color: var(--accent); font-weight: 700; }
+[data-zoom='day'] .gantt-minor .now > span { display: inline-block; min-width: 24px; border-radius: var(--radius); background: var(--accent); color: var(--bg); line-height: 20px; }
+
+.gantt-grid { position: absolute; inset: 0 auto 0 var(--names); width: var(--lane); overflow: clip; pointer-events: none; background-position: var(--monday) 0; }
+[data-zoom='day'] .gantt-grid, [data-zoom='week'] .gantt-grid {
+  --week: calc(var(--px) * 7);
+  --every: var(--week);
+  background-image:
+    linear-gradient(90deg, color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, transparent calc(var(--px) * 5), color-mix(in srgb, var(--ink) 4%, transparent) 0);
+  background-size: var(--every) 100%, var(--week) 100%;
+}
+[data-zoom='day'] .gantt-grid { --every: var(--px); }
+.gantt-grid i { position: absolute; inset: 0 auto; width: 1px; background: var(--line); }
+.gantt-grid b { position: absolute; inset: 0 auto 0 calc(var(--today) - 1px); width: 2px; background: var(--accent); opacity: 0.7; }
+
+.gantt-rows { margin: 0; padding: 0; list-style: none; }
+.gantt-row { position: relative; display: flex; height: var(--row); border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+/* O rótulo do arraste passa por cima das linhas seguintes. */
+.gantt-row.active { z-index: 1; }
+.gantt-name { position: sticky; left: 0; z-index: 2; flex: none; display: flex; width: var(--names); border-right: 1px solid var(--line); background: var(--bg); }
+.gantt-row:hover > .gantt-lane { background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.gantt-row:hover > .gantt-name { background: color-mix(in srgb, var(--ink) 3%, var(--bg)); }
+.gantt-lane { position: relative; display: flex; align-items: center; width: var(--lane); overflow-x: clip; user-select: none; }
+.gantt-lane.free { cursor: cell; }
+
+.gantt-open, .gantt-toggle { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 0 12px; border: 0; background: none; text-align: left; white-space: nowrap; }
+.gantt-open:focus-visible, .gantt-toggle:focus-visible { outline-offset: -2px; }
+.gantt-open > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
+.gantt-open:hover > span:nth-child(2) { text-decoration: underline; text-underline-offset: 2px; }
+.gantt-open.done { color: var(--ink-dim); }
+.gantt-open.done > span:nth-child(2) { text-decoration: line-through; }
+.gantt-late { display: flex; align-items: center; gap: 4px; margin-left: auto; color: var(--danger); font: 400 12px/1 var(--font-mono); }
+
+.gantt-group > .gantt-name { font-family: var(--font-mono); }
+.gantt-toggle { gap: 6px; padding-left: 8px; }
+.gantt-toggle > svg { transition: transform 0.15s; }
+.gantt-toggle[aria-expanded='true'] > svg { transform: rotate(90deg); }
+.gantt-hint { position: sticky; left: calc(var(--names) + 12px); padding: 0 6px; border-radius: var(--radius); background: var(--bg); color: var(--ink-dim); font-size: 12px; }
+.gantt-touch { display: none; color: var(--ink-dim); font-size: 12px; line-height: 1.25; }
+@media (pointer: coarse) { .gantt-hint { display: none; } .gantt-touch { display: block; } }
+
+.gantt-bar { position: absolute; top: 6px; bottom: 6px; display: flex; align-items: center; padding: 0 8px; border: 1px solid var(--c); border-radius: var(--radius); font-size: 13px; font-weight: 500; text-align: left; cursor: grab; transition: border-color var(--ease); }
+/* A cor do status fica na borda e num fundo diluído; o texto é sempre legível nos dois temas. */
+.gantt-bar:not(.done) { background: color-mix(in srgb, var(--c) 24%, var(--bg)); color: var(--ink); }
+.gantt-bar:hover, .gantt-bar.dragging { border-color: var(--accent); }
+.gantt-bar.done { border-style: dashed; background: var(--bg); color: var(--ink-dim); }
+/* A área de clique ocupa a altura toda da linha, inclusive no toque. */
+.gantt-bar::before { content: ''; position: absolute; inset: -6px 0; }
+.gantt-bar.tiny { padding: 0; }
+.gantt-bar.tiny::before { inset: -6px -8px; }
+.gantt-bar.late:not(.tiny)::after { content: ''; position: absolute; inset: 0 0 0 auto; width: 6px; border-left: 2px solid var(--bg); border-radius: 0 3px 3px 0; background: var(--danger); pointer-events: none; }
+.gantt-bar.cut-start { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.gantt-bar.cut-end { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.gantt-bar.dragging { cursor: grabbing; }
+.gantt-bar.dragging.start, .gantt-bar.dragging.end { cursor: ew-resize; }
+/* Numa barra longa, o título acompanha a parte visível. */
+.gantt-title { position: sticky; left: calc(var(--names) + 8px); display: flex; align-items: center; gap: 4px; min-width: 0; pointer-events: none; }
+.gantt-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gantt-bar.done .gantt-title > span, .gantt-aside.done { text-decoration: line-through; }
+.gantt-bar.tiny .gantt-title { margin: auto; }
+
+.gantt-edge { position: absolute; top: -6px; bottom: -6px; width: 8px; cursor: ew-resize; }
+.gantt-edge[data-edge='start'] { left: 0; }
+.gantt-edge[data-edge='end'] { right: 0; }
+/* Barra estreita: as pontas ficam do lado de fora, senão não sobra meio para mover. */
+.gantt-bar.tiny .gantt-edge[data-edge='start'] { left: -8px; }
+.gantt-bar.tiny .gantt-edge[data-edge='end'] { right: -8px; }
+.gantt-edge::after { content: ''; position: absolute; inset: 11px 3px; border-radius: 1px; background: currentColor; opacity: 0; transition: opacity 0.12s; }
+.gantt-bar:not(.tiny):hover .gantt-edge::after { opacity: 0.7; }
+@media (pointer: coarse) { .gantt-edge { display: none; } .gantt-bar { cursor: pointer; } }
+
+.gantt-aside { position: absolute; max-width: 280px; padding-left: 8px; overflow: hidden; color: var(--ink); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.gantt-aside.done { color: var(--ink-dim); }
+
+.gantt-far { position: sticky; left: calc(var(--names) + 8px); min-height: 26px; padding: 0 8px; border: 1px dashed var(--line-strong); border-radius: var(--radius); background: var(--bg); color: var(--ink-dim); font: 400 12px/1.3 var(--font-mono); }
+.gantt-far.after { left: auto; right: 8px; margin-left: auto; }
+
+.gantt-schedule { position: sticky; left: calc(var(--names) + 8px); z-index: 1; display: inline-flex; align-items: center; gap: 5px; height: calc(100% - 8px); padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink-dim); font: 400 12px/1.3 var(--font-mono); transition: border-color var(--ease), color var(--ease); }
+.gantt-schedule:hover, .gantt-far:hover { border-color: var(--accent); color: var(--accent); }
+.gantt-ghost { position: absolute; top: 6px; bottom: 6px; border: 1px dashed var(--c); border-radius: var(--radius); background: color-mix(in srgb, var(--c) 30%, transparent); pointer-events: none; }
+
+.gantt-tip { position: absolute; top: calc(100% - 3px); z-index: 1; display: flex; pointer-events: none; }
+.gantt-tip.end { justify-content: flex-end; }
+.gantt-tip > span { position: sticky; left: calc(var(--names) + 8px); right: 8px; flex: none; padding: 2px 8px; border-radius: var(--radius); background: var(--ink); color: var(--bg); font: 600 12px/1.5 var(--font-mono); white-space: nowrap; }
+
+@media (max-width: 760px) {
+  .gantt { --names: 130px; }
+  .gantt-tools { flex-wrap: wrap; gap: 8px; padding: 8px; }
+  .gantt-legend { margin-left: 0; }
+  /* Sem lugar para a palavra: fica o ícone, e ela só para o leitor de tela. */
+  .gantt-late > span { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
+  .gantt-open { gap: 6px; padding: 0 8px; font-size: 13px; }
+  .gantt-corner { padding-left: 8px; }
+}

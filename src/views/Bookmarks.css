@@ -1,0 +1,30 @@
+.marks { max-width: 1200px; margin: 0 auto; padding: 16px; }
+.marks-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+.marks-search { position: relative; flex: 1; max-width: 340px; min-width: 0; }
+.marks-search svg { position: absolute; top: 50%; left: 10px; translate: 0 -50%; color: var(--ink-dim); pointer-events: none; }
+.marks-search .input { padding-left: 34px; }
+
+.marks-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 16px; margin: 0; padding: 0; list-style: none; }
+.marks-card { position: relative; display: flex; align-items: flex-start; gap: 12px; padding: 14px 8px 14px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); transition: border-color var(--ease), translate var(--ease); }
+.marks-card:hover { border-color: var(--accent); translate: 0 -3px; }
+.marks-icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-inset); color: var(--ink-dim); font: 700 14px/1 var(--font-mono); object-fit: contain; }
+/* Fundo claro também no tema escuro: muitos sites têm ícone preto sem fundo. */
+img.marks-icon { padding: 5px; background: light-dark(var(--bg-inset), var(--ink)); }
+.marks-info { display: grid; flex: 1; min-width: 0; }
+.marks-title { overflow: hidden; color: var(--ink); font: 700 14px/1.4 var(--font-mono); letter-spacing: -0.02em; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; transition: color var(--ease); }
+/* O cartão inteiro abre o link; o menu fica por cima. */
+.marks-title::after { content: ''; position: absolute; inset: 0; border-radius: var(--radius); }
+.marks-card:hover .marks-title { color: var(--accent); }
+/* O cartão sobe 3px; a área de clique não, senão ele tremeria com o mouse parado na borda de baixo. */
+.marks-card:hover .marks-title::after { bottom: -4px; }
+@media (prefers-reduced-motion: reduce) { .marks-card:hover { translate: none; } }
+.marks-title:focus-visible { outline: 0; }
+.marks-title:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 2px; }
+.marks-card .icon-btn { position: relative; margin-block: -3px; }
+.marks-domain { overflow: hidden; color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.marks-desc { display: -webkit-box; margin-top: 5px; overflow: hidden; color: var(--ink-dim); font-size: 13px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+.marks-form { display: grid; gap: 16px; }
+.marks-field { display: grid; gap: 5px; }
+.marks-field .form-error, .marks-twin { font-size: 13px; }
+.marks-twin { color: var(--ink-dim); }

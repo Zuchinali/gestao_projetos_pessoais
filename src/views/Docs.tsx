@@ -1,0 +1,527 @@
+import {
+  ArrowLeft, Bold, Code, Columns2, Copy, Download, Eye, FileText, FileUp, FileX, Heading, Italic, Link, List, ListTodo,
+  MoreHorizontal, Pencil, Plus, TextQuote, Trash2,
+} from 'lucide-react'
+import {
+  useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type MouseEvent,
+} from 'react'
+import { flushSync } from 'react-dom'
+import type { Doc, DocMeta } from '../../shared/types.ts'
+import { formatDue, today } from '../dates.ts'
+import { useDraft } from '../draft.ts'
+import { renderMarkdown } from '../markdown.ts'
+import {
+  continueList, fileName, indentList, insertLink, pasteLink, toggleCode, toggleLines, toggleTask, toggleWrap, type Edit,
+} from '../md-edit.ts'
+import { go, href } from '../router.ts'
+import { copyTitle, type SpaceStore } from '../store.ts'
+import { confirmDialog, EmptyState, IconButton, Menu, toast } from '../ui.tsx'
+import { copyText } from './Bookmarks.tsx'
+import './Docs.css'
+
+const MAX_CONTENT = 2_000_000
+
+/** UTF-8, UTF-16 com marca no início ou o ANSI do Bloco de Notas antigo. */
+function decode(bytes: ArrayBuffer): string {
+  const [a, b] = new Uint8Array(bytes)
+  if (a === 0xff && b === 0xfe) return new TextDecoder('utf-16le').decode(bytes)
+  if (a === 0xfe && b === 0xff) return new TextDecoder('utf-16be').decode(bytes)
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes)
+  }
+}
+const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' })
+
+function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      const media = matchMedia(query)
+      media.addEventListener('change', cb)
+      return () => media.removeEventListener('change', cb)
+    },
+    () => matchMedia(query).matches,
+  )
+}
+
+/** "14:32" se foi hoje; senão "Ontem" ou a data curta. */
+function formatWhen(iso: string): string {
+  const at = new Date(iso)
+  const day = at.toLocaleDateString('sv') // o sueco escreve AAAA-MM-DD
+  return day === today() ? at.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : formatDue(day)
+}
+
+export function Docs({ store, docId }: { store: SpaceStore; docId: number | null }) {
+  const { spaceId, createDoc, data: { docs } } = store
+  const wide = useMedia('(min-width: 761px)')
+  const [newId, setNewId] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+  // Por título: ordenada por alteração, a lista pularia a cada gravação automática.
+  const sorted = useMemo(() => docs.toSorted((a, b) => collator.compare(a.title, b.title) || a.id - b.id), [docs])
+
+  const latestId = docs[0]?.id
+  useEffect(() => {
+    if (wide && docId === null && latestId) go({ spaceId, tab: 'docs', itemId: latestId }, { replace: true })
+  }, [wide, docId, latestId, spaceId])
+
+  async function addDoc() {
+    setBusy(true)
+    const doc = await createDoc({ title: 'Sem título' })
+    setBusy(false)
+    if (!doc) return
+    setNewId(doc.id)
+    go({ spaceId, tab: 'docs', itemId: doc.id })
+  }
+
+  async function importFiles(e: ChangeEvent<HTMLInputElement>) {
+    const files = [...(e.target.files ?? [])]
+    e.target.value = '' // permite escolher o mesmo arquivo de novo
+    setBusy(true)
+    let last: DocMeta | undefined
+    let count = 0
+    for (const file of files) {
+      try {
+        // Nenhum caractere ocupa mais de 4 bytes: acima disso nem vale a pena ler.
+        const content = file.size > MAX_CONTENT * 4 ? null : decode(await file.arrayBuffer()).replace(/\r\n?/g, '\n')
+        if (content === null || content.length > MAX_CONTENT) {
+          toast(`"${file.name}" passa do limite de 2 milhões de caracteres.`, 'error')
+          continue
+        }
+        const title = file.name.replace(/\.[^.]+$/, '').trim().slice(0, 300) || 'Sem título'
+        const doc = await createDoc({ title, content })
+        if (doc) {
+          last = doc
+          count++
+        }
+      } catch {
+        toast(`Não deu para ler "${file.name}".`, 'error')
+      }
+    }
+    setBusy(false)
+    if (count > 1) toast(`${count} docs importados.`)
+    if (last) go({ spaceId, tab: 'docs', itemId: last.id })
+  }
+
+  const newButton = (
+    <button type="button" className="btn btn-primary" disabled={busy} onClick={addDoc}><Plus size={16} /> Novo doc</button>
+  )
+  const picker = (
+    <input ref={fileInput} type="file" hidden multiple accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={importFiles} />
+  )
+
+  if (!docs.length && docId === null) {
+    return (
+      <EmptyState icon={<FileText size={24} />} title="Nenhum doc ainda">
+        <p>Guarde notas, atas e planos em Markdown. O texto é salvo enquanto você digita.</p>
+        <div className="docs-empty-actions">
+          {newButton}
+          <button type="button" className="btn" disabled={busy} onClick={() => fileInput.current!.click()}><FileUp size={16} /> Importar .md</button>
+        </div>
+        {picker}
+      </EmptyState>
+    )
+  }
+
+  return (
+    <div className={wide ? 'docs docs-wide' : 'docs'}>
+      {(wide || docId === null) && (
+        <nav className="docs-side" aria-label="Docs">
+          <div className="docs-side-head">
+            {newButton}
+            <IconButton label="Importar arquivos .md" disabled={busy} onClick={() => fileInput.current!.click()}><FileUp size={18} /></IconButton>
+            {picker}
+          </div>
+          <ul className="docs-list">
+            {sorted.map((d) => (
+              <li key={d.id}>
+                <a className="docs-item" href={href({ spaceId, tab: 'docs', itemId: d.id })} aria-current={d.id === docId ? 'page' : undefined}>
+                  <span className="docs-item-title">{d.title}</span>
+                  <time className="docs-item-when num" dateTime={d.updated_at}>{formatWhen(d.updated_at)}</time>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
+      {docId !== null && <DocPane key={docId} store={store} id={docId} isNew={docId === newId} wide={wide} />}
+    </div>
+  )
+}
+
+function DocPane({ store, id, isNew, wide }: { store: SpaceStore; id: number; isNew: boolean; wide: boolean }) {
+  // undefined = carregando; null = não abriu
+  const [doc, setDoc] = useState<Doc | null>()
+  const [attempt, setAttempt] = useState(0)
+  const { spaceId } = store
+  const loadDoc = useRef(store.loadDoc)
+  useEffect(() => {
+    let stale = false
+    void loadDoc.current(id).then((d) => {
+      if (!stale) setDoc(d?.space_id === spaceId ? d : null)
+    })
+    return () => {
+      stale = true
+    }
+  }, [id, spaceId, attempt])
+
+  if (doc) return <Editor store={store} doc={doc} isNew={isNew && doc.rev === 1} wide={wide} />
+  if (doc === undefined) return <p className="docs-loading" role="status">Carregando…</p>
+  const listed = store.data.docs.some((d) => d.id === id)
+  return (
+    <EmptyState icon={<FileX size={24} />} title={listed ? 'Não deu para abrir este doc' : 'Este doc não existe mais'}>
+      <div className="docs-empty-actions">
+        {listed && (
+          <button type="button" className="btn btn-primary" onClick={() => { setDoc(undefined); setAttempt(attempt + 1) }}>Tentar de novo</button>
+        )}
+        {(!wide || !listed) && (
+          <button type="button" className="btn" onClick={() => go({ spaceId, tab: 'docs' }, { replace: true })}>Ver os docs</button>
+        )}
+      </div>
+    </EmptyState>
+  )
+}
+
+type Mode = 'edit' | 'split' | 'view'
+const MODES: { value: Mode; label: string; icon: typeof Eye }[] = [
+  { value: 'edit', label: 'Editar', icon: Pencil },
+  { value: 'split', label: 'Dividido', icon: Columns2 },
+  { value: 'view', label: 'Visualizar', icon: Eye },
+]
+const MODE_KEY = 'modo-docs'
+
+type Command = (text: string, start: number, end: number) => Edit
+const COMMANDS: { label: string; icon: typeof Bold; key?: string; run: Command }[] = [
+  { label: 'Negrito', icon: Bold, key: 'b', run: (t, s, e) => toggleWrap(t, s, e, '**') },
+  { label: 'Itálico', icon: Italic, key: 'i', run: (t, s, e) => toggleWrap(t, s, e, '*') },
+  { label: 'Título', icon: Heading, run: (t, s, e) => toggleLines(t, s, e, 'heading') },
+  { label: 'Lista', icon: List, run: (t, s, e) => toggleLines(t, s, e, 'list') },
+  { label: 'Lista de tarefas', icon: ListTodo, run: (t, s, e) => toggleLines(t, s, e, 'task') },
+  { label: 'Link', icon: Link, key: 'k', run: insertLink },
+  { label: 'Código', icon: Code, run: toggleCode },
+  { label: 'Citação', icon: TextQuote, run: (t, s, e) => toggleLines(t, s, e, 'quote') },
+]
+const MOD = /Mac|iP(hone|ad)/.test(navigator.userAgent) ? '⌘' : 'Ctrl+'
+
+/** execCommand é antigo, mas é o único jeito de mexer no texto sem apagar o histórico do Ctrl+Z. */
+function applyEdit(el: HTMLTextAreaElement, { from, to, insert, start, end }: Edit) {
+  el.focus()
+  el.setSelectionRange(from, to)
+  const done =
+    el.value.slice(from, to) === insert ||
+    (insert ? document.execCommand('insertText', false, insert) : document.execCommand('delete'))
+  if (!done) {
+    el.setRangeText(insert, from, to)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  el.setSelectionRange(start, end)
+}
+
+function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNew: boolean; wide: boolean }) {
+  const { id } = doc
+  const { spaceId } = store
+  const meta = store.data.docs.find((d) => d.id === id)
+  const gone = !meta
+
+  const alive = useRef(true)
+  const discard = useRef(false)
+  const rescued = useRef(false)
+  const syncing = useRef<Promise<void>>(null)
+  const latest = useRef({ title: doc.title, content: doc.content, clean: true, gone })
+  const conflictRef = useRef<Doc>(null)
+  const [conflict, setConflictState] = useState<Doc | null>(null)
+  const setConflict = (theirs: Doc | null) => {
+    conflictRef.current = theirs
+    setConflictState(theirs)
+  }
+
+  // Precisa vir antes dos useDraft: ao sair da tela eles gravam o que falta, e save() tem de saber que já não há
+  // onde mostrar um conflito.
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  /** A tela fechou e o servidor não aceitou o texto: guarda numa cópia em vez de perder. */
+  function rescue() {
+    const { title, content } = latest.current
+    const theirs = conflictRef.current
+    if (rescued.current || discard.current || (theirs?.title === title.trim() && theirs.content === content)) return
+    rescued.current = true
+    const name = copyTitle(title)
+    void store.createDoc({ title: name, content }).then((copy) => {
+      if (copy) toast(`O doc original mudou em outro aparelho. Seu texto ficou em "${name}".`)
+    })
+  }
+
+  async function save(patch: { title?: string; content?: string }): Promise<boolean> {
+    if (syncing.current) await syncing.current
+    // Com conflito aberto ou doc excluído, insistir só repetiria o erro.
+    const result = conflictRef.current || latest.current.gone ? null : await store.saveDoc(id, patch)
+    if (result?.ok) return true
+    if (!alive.current) {
+      if (result?.conflict) conflictRef.current = result.conflict
+      rescue()
+    } else if (result?.conflict) setConflict(result.conflict)
+    else if (result) void store.reload() // talvez tenha sido excluído em outro aparelho
+    return false
+  }
+
+  const title = useDraft(doc.title, (text) => save({ title: text.trim() }), { required: true })
+  const content = useDraft(doc.content, (text) => save({ content: text }))
+  const clean = title.state === 'saved' && content.state === 'saved'
+  useLayoutEffect(() => {
+    latest.current = { title: title.text, content: content.text, clean, gone }
+  })
+
+  // Mudou em outro aparelho e aqui não há nada pendente: traz o texto novo em silêncio.
+  const listRev = meta?.rev ?? 0
+  useEffect(() => {
+    if (!clean || conflict || syncing.current || listRev <= (store.knownRev(id) ?? Infinity)) return
+    const sync = async () => {
+      const theirs = await store.loadDoc(id)
+      if (!theirs) return
+      const mine = latest.current
+      if (mine.clean) {
+        title.reset(theirs.title)
+        content.reset(theirs.content)
+      } else if (mine.title.trim() !== theirs.title || mine.content !== theirs.content) {
+        // Você começou a digitar enquanto a versão nova chegava. loadDoc já adotou a versão dela, então salvar
+        // agora passaria por cima: quem decide é você.
+        setConflict(theirs)
+      }
+    }
+    syncing.current = sync().finally(() => {
+      syncing.current = null
+    })
+  }, [listRev, clean, conflict])
+
+  function keepMine() {
+    if (!conflict) return
+    store.keepMine(conflict)
+    setConflict(null)
+    // A base passa a ser a versão do servidor; só o que difere dela é gravado.
+    for (const [draft, theirs] of [[title, conflict.title], [content, conflict.content]] as const) {
+      const mine = draft.text
+      draft.reset(theirs)
+      draft.setText(mine)
+      void draft.flush()
+    }
+  }
+  async function takeTheirs() {
+    const ok = await confirmDialog({
+      title: 'Usar a outra versão?',
+      message: 'O texto que está nesta tela será descartado. Se quiser guardá-lo, copie antes.',
+      action: 'Usar a outra versão',
+    })
+    const theirs = conflictRef.current
+    if (!ok || !theirs || !alive.current) return
+    store.keepMine(theirs)
+    setConflict(null)
+    title.reset(theirs.title)
+    content.reset(theirs.content)
+  }
+  async function saveAsNew() {
+    const copy = await store.createDoc({ title: title.text.trim() || 'Sem título', content: content.text })
+    if (!copy) return
+    discard.current = true
+    go({ spaceId, tab: 'docs', itemId: copy.id }, { replace: true })
+  }
+
+  function flushAll() {
+    void title.flush()
+    void content.flush()
+  }
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return
+      e.preventDefault()
+      void title.flush()
+      void content.flush()
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [title.flush, content.flush])
+
+  function download() {
+    const url = URL.createObjectURL(new Blob([content.text], { type: 'text/markdown;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fileName(title.text)
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  }
+  async function remove() {
+    const ok = await confirmDialog({
+      title: `Excluir "${title.text.trim() || 'Sem título'}"?`,
+      message: 'O doc será apagado para sempre.',
+      action: 'Excluir doc',
+    })
+    if (!ok) return
+    // Grava antes de excluir: se a exclusão falhar, o doc volta com tudo.
+    flushAll()
+    discard.current = true
+    // A lista precisa já estar sem este doc quando a rota mudar, senão ele seria reaberto como o mais recente.
+    flushSync(() => void store.removeDoc(id))
+    go({ spaceId, tab: 'docs' }, { replace: true })
+  }
+
+  const canSplit = useMedia('(min-width: 1100px)')
+  const [savedMode, setSavedMode] = useState<Mode>(() => {
+    const stored = MODES.find((m) => m.value === localStorage.getItem(MODE_KEY))?.value ?? 'edit'
+    return isNew && stored === 'view' ? 'edit' : stored
+  })
+  const mode = savedMode === 'split' && !canSplit ? 'edit' : savedMode
+  const pickMode = (next: Mode) => {
+    localStorage.setItem(MODE_KEY, next)
+    setSavedMode(next)
+  }
+
+  const titleInput = useRef<HTMLInputElement>(null)
+  const textarea = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    if (!isNew) return
+    titleInput.current!.focus()
+    titleInput.current!.select()
+  }, [isNew])
+
+  /** false = o comando não se aplica aqui, e a tecla faz o de sempre. */
+  function run(command: (text: string, start: number, end: number) => Edit | null): boolean {
+    const el = textarea.current!
+    const edit = command(el.value, el.selectionStart, el.selectionEnd)
+    if (edit) applyEdit(el, edit)
+    return edit !== null
+  }
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.nativeEvent.isComposing || e.altKey) return
+    const mod = e.ctrlKey || e.metaKey
+    const shortcut = mod && !e.shiftKey ? COMMANDS.find((c) => c.key === e.key.toLowerCase()) : undefined
+    const handled = shortcut
+      ? run(shortcut.run)
+      : !mod && e.key === 'Tab'
+        ? run((t, s, end) => indentList(t, s, end, e.shiftKey))
+        : !mod && !e.shiftKey && e.key === 'Enter' && run(continueList)
+    if (handled) e.preventDefault()
+  }
+  function onPaste(e: ClipboardEvent) {
+    const clip = e.clipboardData.getData('text/plain')
+    if (run((t, s, end) => pasteLink(t, s, end, clip))) e.preventDefault()
+  }
+
+  const showPreview = mode !== 'edit'
+  const deferred = useDeferredValue(content.text)
+  const html = useMemo(() => ({ __html: showPreview ? renderMarkdown(deferred, { checkable: true }) : '' }), [showPreview, deferred])
+  const preview = useRef<HTMLDivElement>(null)
+  const refocus = useRef<string>(null)
+  function onPreviewClick(e: MouseEvent) {
+    const box = e.target as HTMLElement
+    const n = box.dataset.task
+    if (n === undefined) return
+    // Quem marca a caixa é o texto; ela é redesenhada a partir dele.
+    e.preventDefault()
+    if (deferred !== content.text) return
+    refocus.current = n
+    content.setText(toggleTask(content.text, Number(n)))
+  }
+  // O HTML novo troca a caixa clicada por outra: devolve o foco, para seguir pelo teclado.
+  useLayoutEffect(() => {
+    if (refocus.current === null) return
+    preview.current?.querySelector<HTMLElement>(`[data-task="${refocus.current}"]`)?.focus({ preventScroll: true })
+    refocus.current = null
+  }, [html])
+
+  const states = [title.state, content.state]
+  const failed = !conflict && !gone && states.includes('error')
+  const status = conflict || gone || failed ? 'Não salvo' : states.includes('saving') ? 'Salvando…' : clean ? 'Salvo' : 'Não salvo'
+
+  return (
+    <article className="docs-doc" aria-label={title.text}>
+      <div className="docs-bar">
+        {!wide && (
+          <a className="icon-btn" href={href({ spaceId, tab: 'docs' })} aria-label="Voltar para a lista" title="Voltar para a lista"><ArrowLeft size={18} /></a>
+        )}
+        <div className="segments" role="group" aria-label="Modo de exibição">
+          {MODES.filter((m) => canSplit || m.value !== 'split').map(({ value, label, icon: Icon }) => (
+            <button key={value} type="button" aria-pressed={mode === value} onClick={() => pickMode(value)}><Icon size={15} aria-hidden /> {label}</button>
+          ))}
+        </div>
+        <span className={conflict || gone || failed ? 'docs-status unsaved' : 'docs-status'}>{status}</span>
+        {failed && <button type="button" className="btn btn-ghost" onClick={flushAll}>Tentar de novo</button>}
+        <Menu
+          label="Opções do doc"
+          trigger={<MoreHorizontal size={18} />}
+          items={[
+            { label: 'Baixar .md', icon: <Download size={16} />, onSelect: download },
+            'separator',
+            { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, disabled: gone, onSelect: remove },
+          ]}
+        />
+      </div>
+
+      {(conflict || gone) && (
+        <div className="docs-notice" role="alert">
+          <p>{gone ? 'Este doc foi excluído em outro aparelho.' : 'Este doc foi alterado em outro aparelho.'}</p>
+          <div className="docs-notice-actions">
+            {gone ? (
+              <button type="button" className="btn btn-primary" onClick={saveAsNew}>Salvar como novo doc</button>
+            ) : (
+              <button type="button" className="btn btn-primary" onClick={keepMine}>Ficar com o meu texto</button>
+            )}
+            <button type="button" className="btn" onClick={() => copyText(content.text)}><Copy size={16} /> Copiar o meu texto</button>
+            {!gone && <button type="button" className="btn" onClick={takeTheirs}>Usar a outra versão</button>}
+          </div>
+        </div>
+      )}
+
+      {mode !== 'view' && (
+        <div className="docs-tools" role="toolbar" aria-label="Formatação">
+          {COMMANDS.map(({ label, icon: Icon, key, run: command }) => (
+            <IconButton
+              key={label} label={key ? `${label} (${MOD}${key.toUpperCase()})` : label}
+              // Sem isto o clique tiraria o foco do texto (e fecharia o teclado do celular).
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => run(command)}
+            >
+              <Icon size={17} />
+            </IconButton>
+          ))}
+        </div>
+      )}
+
+      <div className="docs-title">
+        <input
+          ref={titleInput} value={title.text} onChange={(e) => title.setText(e.target.value)} onBlur={title.flush}
+          aria-label="Título do doc" placeholder="Sem título" maxLength={300} autoComplete="off"
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+            e.preventDefault()
+            if (mode === 'view') e.currentTarget.blur()
+            else textarea.current!.focus()
+          }}
+        />
+      </div>
+
+      <div className="docs-panes">
+        {/* Fica montada (só escondida) ao visualizar, para não perder o Ctrl+Z nem a posição. */}
+        <textarea
+          ref={textarea} className="docs-text" hidden={mode === 'view'} value={content.text}
+          onChange={(e) => content.setText(e.target.value)} onBlur={content.flush} onKeyDown={onKeyDown} onPaste={onPaste}
+          aria-label="Texto do doc em Markdown" placeholder="Escreva em Markdown…"
+        />
+        {showPreview && (
+          <div className="docs-preview" tabIndex={0} role="region" aria-label="Visualização">
+            {deferred.trim() ? (
+              <div ref={preview} className="md" onClick={onPreviewClick} dangerouslySetInnerHTML={html} />
+            ) : (
+              <p className="muted">Nada para mostrar ainda.</p>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  )
+}

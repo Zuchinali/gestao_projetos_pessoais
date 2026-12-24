@@ -1,0 +1,67 @@
+.bd { display: flex; gap: 12px; height: 100%; padding: 14px 16px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+.bd-col { position: relative; display: flex; flex-direction: column; flex: 0 0 280px; min-width: 0; height: 100%; padding: 6px 8px; border: 1px dashed var(--line); border-radius: var(--radius); }
+
+.bd-col-head { display: flex; align-items: center; gap: 6px; padding: 0 0 4px 4px; cursor: grab; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.bd-col-head h2 { min-width: 0; line-height: 0; }
+.bd-col-head h2:has(.tp-inline) { flex: 1; }
+.bd-col-head h2 button { display: block; max-width: 100%; padding: 0; border: 0; border-radius: var(--radius); background: none; cursor: inherit; }
+.bd-col-head h2 .tp-inline { min-height: var(--tap); font-size: 13px; font-weight: 600; line-height: 1.3; }
+.bd-count { color: var(--ink-dim); font: 400 12px/20px var(--font-mono); }
+.bd-actions { display: flex; margin-left: auto; cursor: default; }
+.bd-colors { padding: 6px 8px 10px; }
+
+/* A margem negativa dá lugar ao contorno de foco, que a rolagem cortaria. */
+/* Espaço da barra sempre reservado: no arraste os cartões deslizam para fora por um instante e a barra piscaria. */
+.bd-list { flex: 0 1 auto; min-height: 0; margin: 0 -6px; padding: 3px 2px 3px 6px; overflow: hidden auto; scrollbar-gutter: stable; overscroll-behavior-y: contain; list-style: none; }
+
+.bd-card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); transition: border-color var(--ease); }
+.bd-list > .bd-card { cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.bd-list > .bd-card + .bd-card { margin-top: 8px; }
+.bd-list > .bd-card:hover { border-color: var(--accent); }
+.bd-card:has(> .bd-title:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bd-title { display: block; padding: 0; border: 0; background: none; font: 700 13px/1.45 var(--font-mono); letter-spacing: -0.02em; text-align: left; cursor: inherit; transition: color var(--ease); }
+.bd-list > .bd-card:hover > .bd-title { color: var(--accent); }
+.bd-title:focus-visible { outline: none; }
+.bd-title > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow-wrap: anywhere; }
+
+.bd-tags, .bd-meta { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
+.bd-tags { gap: 4px; }
+.bd-meta { gap: 4px 12px; color: var(--ink-dim); font: 400 12px/18px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.bd-meta > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.bd-meta > .bd-late { color: var(--danger); font-weight: 600; }
+
+.bd-card-menu { position: absolute; top: 4px; right: 4px; border-radius: var(--radius); background: var(--bg-raised); opacity: 0; cursor: default; }
+.bd-card:hover > .bd-card-menu, .bd-card-menu:focus-within, .bd-card-menu:has([aria-expanded='true']) { opacity: 1; }
+.bd-card-menu > .icon-btn { width: 28px; height: 28px; }
+@media (hover: none) {
+  .bd-card-menu { top: 0; right: 0; background: none; opacity: 1; }
+  .bd-card-menu > .icon-btn { width: var(--tap); height: var(--tap); }
+  .bd-list > .bd-card > .bd-title { padding-right: 30px; }
+}
+
+/* A lacuna é o próprio cartão (ou coluna) esvaziado, por isso tem o tamanho exato do que vai cair ali. Usa opacity
+   porque visibility tiraria o foco do teclado no meio do arraste. */
+.bd-gap, .bd-list > .bd-gap:hover { border: 1px dashed var(--accent); background: var(--accent-dim); }
+.bd-gap > * { opacity: 0 !important; }
+.bd-gap:has(> .bd-title:focus-visible) { outline: none; }
+.bd-lift { border-color: var(--accent); cursor: grabbing; }
+.bd-card.bd-lift { rotate: 1.5deg; }
+.bd-col.bd-lift { background: var(--bg); }
+
+.bd-add { justify-content: flex-start; flex: none; margin-top: 4px; padding: 0 8px; font-size: 12px; font-weight: 400; }
+.bd-composer { flex: none; margin-top: 5px; padding: 3px 0; border-color: var(--accent); }
+.bd-composer > textarea:focus-visible { outline: none; }
+.bd-new { flex: 0 0 200px; padding-top: 6px; }
+
+@media (max-width: 760px) {
+  .bd { gap: 10px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); scroll-snap-type: x mandatory; scroll-padding: 0 12px; }
+  .bd-col { flex-basis: min(85vw, 340px); scroll-snap-align: start; }
+  .bd-new { scroll-snap-align: end; }
+  /* O encaixe brigaria com a rolagem automática do arraste. */
+  .bd-dragging { scroll-snap-type: none; }
+}
+/* Menos de 16px faria o iOS dar zoom ao focar. */
+@media (pointer: coarse) {
+  .bd-list { padding-right: 6px; }
+  .bd-composer, .bd-col-head h2 .tp-inline { font-size: 16px; }
+}

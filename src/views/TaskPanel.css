@@ -1,0 +1,89 @@
+.tp { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; min-width: 0; padding-bottom: env(safe-area-inset-bottom); }
+.tp section { min-width: 0; }
+
+/* O painel rola inteiro; só esta barra fica. */
+.tp-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; margin: -18px -18px -6px; padding: calc(8px + env(safe-area-inset-top)) 10px 8px 18px; border-bottom: 1px solid var(--line); background: var(--bg-raised); }
+.tp-top .save-state { flex: 1; min-width: 0; font-size: 12px; line-height: 1.25; text-align: right; white-space: normal; }
+.tp-pick { display: inline-flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--tap); padding: 0; border: 0; border-radius: var(--radius); background: none; }
+.tp-pick-wide { padding: 0 10px; }
+.tp-pick-wide:hover, .tp-pick-wide[aria-expanded='true'] { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.tp-status { min-width: 0; min-height: calc(var(--tap) - 2px); padding: 0 8px 0 10px; border: 1px solid var(--line); border-radius: var(--radius); transition: border-color var(--ease); }
+.tp-pick:hover .tp-status { border-color: var(--accent); }
+.tp-flag { display: inline-grid; }
+
+/* A cópia invisível do texto (::after) e o campo dividem a mesma célula: ela dá a altura. */
+.tp-grow { display: grid; min-width: 0; }
+.tp-grow > textarea, .tp-grow::after {
+  grid-area: 1 / 1; min-width: 0; margin: 0; padding: 6px 10px; border: 1px solid transparent; border-radius: var(--radius);
+  font: inherit; letter-spacing: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.tp-grow::after { content: attr(data-text) ' '; visibility: hidden; }
+.tp-grow > textarea { width: 100%; background: none; resize: none; overflow: hidden; }
+.tp-grow > textarea::placeholder { color: var(--ink-dim); opacity: 1; }
+.tp-grow > textarea:focus-visible { outline-offset: -1px; }
+
+.tp-title { margin: 0 -10px; font: 700 21px/1.3 var(--font-mono); letter-spacing: -0.02em; }
+.tp-title > textarea:hover:not(:focus) { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.tp-unsaved { color: var(--danger); font-size: 12px; font-weight: 600; }
+
+.tp-fields { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 4px 8px; }
+.tp-label { padding-top: calc((var(--tap) + 4px - 1.5em) / 2); color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.tp-value { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: calc(var(--tap) + 4px); }
+/* Campos calmos: a borda só aparece ao passar o mouse ou editar. */
+.tp-value .input, .tp-add .input { border-color: transparent; background: none; }
+.tp-value .input:hover, .tp-add .input:hover { border-color: var(--line); }
+.tp-date { width: 160px; }
+.tp-late { color: var(--danger); font-weight: 550; }
+.tp-tags { flex-wrap: wrap; }
+.tp-tags .input { flex: 1; width: auto; min-width: 120px; }
+.tp-tag { min-width: 0; padding-right: 2px; }
+.tp-tag:first-child { margin-left: 10px; }
+.tp-tag button { position: relative; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: none; }
+.tp-tag button:hover { color: var(--accent); }
+@media (pointer: coarse) {
+  .tp-tag { padding-block: 5px; }
+  .tp-tag button { width: 32px; height: 28px; margin-block: -4px; }
+}
+
+.tp-head { display: flex; align-items: center; gap: 10px; min-height: var(--tap); }
+.tp-bar { flex: 1; max-width: 160px; height: 4px; overflow: hidden; background: var(--line); }
+.tp-bar span { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
+
+.tp-subs { margin: 0; padding: 0; list-style: none; }
+.tp-subs li { display: flex; align-items: flex-start; border-radius: var(--radius); }
+.tp-subs li:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.tp-check { display: grid; place-items: center; flex: none; width: var(--tap); height: var(--tap); cursor: pointer; }
+.tp-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.tp-sub-title { flex: 1; min-width: 0; }
+.tp-sub-title button { width: 100%; min-height: var(--tap); padding: 4px; border: 0; border-radius: var(--radius); background: none; text-align: left; overflow-wrap: anywhere; cursor: text; }
+.tp-sub-title .tp-inline { min-height: var(--tap); padding: 3px; }
+.tp-sub-done { color: var(--ink-dim); text-decoration: line-through; }
+.tp-subs .icon-btn { opacity: 0; }
+.tp-subs li:hover .icon-btn, .tp-subs .icon-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .tp-subs .icon-btn { opacity: 1; } }
+.tp-add { display: flex; align-items: center; color: var(--ink-dim); }
+.tp-add > svg { width: var(--tap); }
+.tp-add .input { padding-left: 4px; color: var(--ink); }
+
+.tp-edit { min-height: 28px; margin-left: auto; padding: 0 8px; font-size: 13px; }
+@media (pointer: coarse) { .tp-edit { min-height: var(--tap); } }
+.tp-desc { margin: 0 -10px; padding: 6px 10px; border-radius: var(--radius); cursor: text; }
+.tp-desc:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.tp-desc-edit { margin: 0 -10px; line-height: 1.6; }
+.tp-desc-edit > textarea { border-color: var(--line-strong); }
+/* Altura mínima confortável já ao abrir. */
+.tp-desc-edit::after { min-height: 140px; }
+.tp-desc-empty { width: 100%; min-height: 72px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius); background: none; color: var(--ink-dim); text-align: left; vertical-align: top; }
+.tp-desc-empty:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.tp-foot { padding-top: 12px; border-top: 1px dashed var(--line); color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); }
+/* Menos de 16px faria o iOS dar zoom ao focar. */
+@media (pointer: coarse) { .tp-desc-edit { font-size: 16px; } }
+
+/* Em 375 px cabem lado a lado "Em andamento" e "Concluir", e a data e "Atrasada". */
+@media (max-width: 760px) {
+  .tp-top { gap: 3px; }
+  .tp-status { padding: 0 6px 0 8px; letter-spacing: 0.02em; }
+  .tp-fields { grid-template-columns: 84px minmax(0, 1fr); column-gap: 4px; }
+  .tp-value:has(> .tp-date) { gap: 0; }
+  .tp-top .btn { padding: 0 8px; font-size: 12px; }
+}

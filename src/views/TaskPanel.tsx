@@ -1,0 +1,444 @@
+import { ChevronDown, CircleCheck, Flag, MoreHorizontal, Pencil, Plus, Trash2, X } from 'lucide-react'
+import {
+  useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+  type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent,
+} from 'react'
+import type { Priority, Subtask, Task } from '../../shared/types.ts'
+import { isOverdue } from '../dates.ts'
+import { useDraft, type DraftState } from '../draft.ts'
+import { renderMarkdown } from '../markdown.ts'
+import { toggleTask } from '../md-edit.ts'
+import type { SpaceStore } from '../store.ts'
+import { colorVar, confirmDialog, Dialog, IconButton, Menu, PRIORITIES, SaveState, toast } from '../ui.tsx'
+import './TaskPanel.css'
+
+const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ')
+/** Trocar de janela também dispara blur, mas o campo continua sendo o ativo: não é "sair do campo". */
+export const leftWindow = (e: FocusEvent) => document.activeElement === e.target
+/** Enter que só confirma um acento ou uma sugestão do teclado não conta. */
+export const isEnter = (e: KeyboardEvent) => e.key === 'Enter' && !e.nativeEvent.isComposing
+
+export function PriorityFlag({ value }: { value: Priority }) {
+  const { color } = PRIORITIES.find((p) => p.value === value)!
+  return (
+    <span className="tp-flag" style={{ color }} aria-hidden>
+      <Flag size={14} fill={value ? 'currentColor' : 'none'} />
+    </span>
+  )
+}
+
+export const priorityItems = (task: Task, store: SpaceStore) =>
+  PRIORITIES.map((p) => ({
+    label: p.label,
+    icon: <PriorityFlag value={p.value} />,
+    checked: p.value === task.priority,
+    onSelect: () => void store.updateTask(task.id, { priority: p.value }),
+  }))
+
+export async function confirmRemoveTask(task: Task, store: SpaceStore, before?: () => void) {
+  const ok = await confirmDialog({
+    title: `Excluir "${task.title}"?`,
+    message: 'A descrição e as subtarefas também serão apagadas para sempre.',
+    action: 'Excluir tarefa',
+  })
+  if (!ok) return
+  before?.()
+  void store.removeTask(task.id)
+}
+
+/** Textarea que cresce com o texto: uma cópia invisível em CSS dá a altura, sem medir nem fazer a rolagem pular. */
+export function GrowText({ label, value, className = '', ...props }: { label: string; value: string } & ComponentProps<'textarea'>) {
+  return (
+    <span className={`tp-grow ${className}`} data-text={value}>
+      <textarea rows={1} aria-label={label} value={value} {...props} />
+    </span>
+  )
+}
+
+/** Edição no lugar: Enter ou sair salva, Esc cancela. onDone recebe null se nada deve mudar. */
+export function InlineInput({ label, value = '', onDone, ...props }: {
+  label: string; value?: string; onDone: (text: string | null) => void
+} & Omit<ComponentProps<'input'>, 'value'>) {
+  const finished = useRef(false)
+  const finish = (text: string) => {
+    if (finished.current) return
+    finished.current = true
+    onDone(text.trim() || null)
+  }
+  return (
+    <input
+      className="input tp-inline" aria-label={label} defaultValue={value} autoFocus enterKeyHint="done"
+      onFocus={(e) => e.target.select()}
+      onBlur={(e) => { if (!leftWindow(e)) finish(e.target.value) }}
+      onKeyDown={(e) => {
+        const cancel = e.key === 'Escape'
+        if (!cancel && !isEnter(e)) return
+        e.preventDefault() // no Esc, impede que o painel feche junto
+        const place = e.currentTarget.parentElement
+        finish(cancel ? '' : e.currentTarget.value)
+        // Devolve o foco ao botão que volta para o lugar do campo.
+        requestAnimationFrame(() => place?.querySelector('button')?.focus())
+      }}
+      {...props}
+    />
+  )
+}
+
+function Unsaved({ state }: { state: DraftState }) {
+  return state === 'error' ? <span className="tp-unsaved" role="status">Não salvo</span> : null
+}
+
+export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: Task; onClose: () => void }) {
+  const { statuses } = store.data
+  const status = statuses.find((s) => s.id === task.status_id)
+  const doneStatus = statuses.find((s) => s.done)
+  const priority = PRIORITIES.find((p) => p.value === task.priority)!
+
+  // O servidor recusa início depois do prazo: o campo que não foi mexido acompanha, na mesma gravação.
+  const setStart = (v: string | null) =>
+    void store.updateTask(task.id, { start_date: v, ...(v && task.due_date && v > task.due_date && { due_date: v }) })
+  const setDue = (v: string | null) =>
+    void store.updateTask(task.id, { due_date: v, ...(v && task.start_date && v < task.start_date && { start_date: v }) })
+
+  return (
+    <Dialog side hideTitle title={task.title} onClose={onClose}>
+      <div className="tp">
+        <header className="tp-top">
+          <Menu
+            label={`Coluna: ${status?.name ?? ''}`}
+            className="tp-pick"
+            trigger={<span className="status tp-status" style={colorVar(status?.color ?? '')}><span>{status?.name}</span><ChevronDown size={14} /></span>}
+            items={statuses.map((s) => ({
+              label: s.name,
+              icon: <span className="dot" style={colorVar(s.color)} />,
+              checked: s.id === task.status_id,
+              onSelect: () => { if (s.id !== task.status_id) void store.moveTask(task.id, s.id, null) },
+            }))}
+          />
+          {doneStatus && !status?.done && (
+            <button type="button" className="btn" onClick={() => void store.moveTask(task.id, doneStatus.id, null)}>
+              <CircleCheck size={16} /> Concluir
+            </button>
+          )}
+          <SaveState />
+          <Menu
+            label="Opções da tarefa"
+            trigger={<MoreHorizontal size={18} />}
+            items={[{ label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemoveTask(task, store, onClose) }]}
+          />
+          <IconButton label="Fechar" onClick={onClose}><X size={18} /></IconButton>
+        </header>
+
+        <Title store={store} task={task} />
+
+        <div className="tp-fields">
+          <span className="tp-label">Prioridade</span>
+          <div className="tp-value">
+            <Menu
+              label={`Prioridade: ${priority.label}`}
+              className="tp-pick tp-pick-wide"
+              trigger={<><PriorityFlag value={task.priority} /> <span className={task.priority ? '' : 'muted'}>{priority.label}</span></>}
+              items={priorityItems(task, store)}
+            />
+          </div>
+          <DateField label="Início" value={task.start_date} onSave={setStart} />
+          <DateField label="Prazo" value={task.due_date} onSave={setDue} late={isOverdue(task, status)} />
+          <Tags store={store} task={task} />
+        </div>
+
+        <Subtasks store={store} task={task} />
+        <Description store={store} task={task} />
+
+        <footer className="tp-foot">
+          Criada em {new Date(task.created_at).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' })}
+        </footer>
+      </div>
+    </Dialog>
+  )
+}
+
+function Title({ store, task }: { store: SpaceStore; task: Task }) {
+  const draft = useDraft(task.title, async (title) => !!(await store.updateTask(task.id, { title })), { required: true })
+  const before = useRef(task.title)
+  const undo = useRef(false)
+  return (
+    <div>
+      <GrowText
+        label="Título" className="tp-title" value={draft.text} maxLength={500} enterKeyHint="done"
+        onFocus={() => { before.current = draft.text }}
+        onChange={(e) => draft.setText(oneLine(e.target.value))}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape' && !isEnter(e)) return
+          e.preventDefault()
+          undo.current = e.key === 'Escape'
+          e.currentTarget.blur()
+        }}
+        onBlur={(e) => {
+          draft.setText(undo.current ? before.current : e.target.value.trim())
+          undo.current = false
+          void draft.flush()
+        }}
+      />
+      <Unsaved state={draft.state} />
+    </div>
+  )
+}
+
+function DateField({ label, value, onSave, late }: {
+  label: string; value: string | null; onSave: (v: string | null) => void; late?: boolean
+}) {
+  const id = useId()
+  const [text, setText] = useState(value ?? '')
+  // Digitando, cada tecla já forma uma data válida (dia 2, depois 25): só vale ao sair do campo ou no Enter.
+  // Escolhendo no calendário não há tecla, e vale na hora.
+  const typing = useRef(false)
+  useEffect(() => setText(value ?? ''), [value])
+
+  function commit(input: HTMLInputElement) {
+    typing.current = false
+    const next = input.value
+    const usable = next ? next.length === 10 && next >= '1900' : !input.validity.badInput
+    if (!usable) {
+      input.value = value ?? ''
+      setText(value ?? '')
+    } else if (next !== (value ?? '')) onSave(next || null)
+  }
+
+  return (
+    <>
+      <label className="tp-label" htmlFor={id}>{label}</label>
+      <div className="tp-value">
+        <input
+          id={id} type="date" className={late ? 'input tp-date tp-late' : 'input tp-date'} max="9999-12-31" value={text}
+          onPointerDown={() => { typing.current = false }}
+          onChange={(e) => {
+            setText(e.target.value)
+            if (!typing.current) commit(e.target)
+          }}
+          onBlur={(e) => commit(e.target)}
+          onKeyDown={(e) => {
+            if (isEnter(e)) return commit(e.currentTarget)
+            if (e.key === 'Escape') {
+              if (text === (value ?? '')) return
+              e.preventDefault()
+              typing.current = false
+              setText(value ?? '')
+            } else if (e.key !== 'Tab') typing.current = true
+          }}
+        />
+        {value && <IconButton label={`Limpar ${label.toLowerCase()}`} onClick={() => onSave(null)}><X size={16} /></IconButton>}
+        {late && <span className="tp-late">Atrasada</span>}
+      </div>
+    </>
+  )
+}
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+function Tags({ store, task }: { store: SpaceStore; task: Task }) {
+  const id = useId()
+  const [text, setText] = useState('')
+  const { tags } = task
+  const save = (next: string[]) => void store.updateTask(task.id, { tags: next }, { tags })
+  const known = [...new Set(store.data.tasks.flatMap((t) => t.tags))].sort((a, b) => a.localeCompare(b))
+
+  function add(raw: string) {
+    setText('')
+    const next = [...tags]
+    for (const piece of raw.split(',')) {
+      const tag = piece.trim().slice(0, 40).trim()
+      // Reaproveita a grafia que o espaço já usa: "casa" vira "Casa".
+      if (tag && !next.some((t) => same(t, tag))) next.push(known.find((k) => same(k, tag)) ?? tag)
+    }
+    if (next.length > tags.length) save(next)
+  }
+
+  return (
+    <>
+      <label className="tp-label" htmlFor={id}>Etiquetas</label>
+      <div className="tp-value tp-tags">
+        {tags.map((t) => (
+          <span key={t} className="tag tp-tag">
+            <span>{t}</span>
+            <button type="button" aria-label={`Remover etiqueta ${t}`} onClick={() => save(tags.filter((x) => x !== t))}><X size={13} /></button>
+          </span>
+        ))}
+        {/* O servidor aceita até 30. */}
+        {tags.length < 30 && (
+          <input
+            id={id} className="input" list={`${id}-list`} value={text} maxLength={40} autoComplete="off" enterKeyHint="done"
+            placeholder={tags.length ? 'Adicionar' : 'Adicionar etiqueta'}
+            onChange={(e) => {
+              const { value } = e.target
+              // Escolha na lista de sugestões: chega como substituição, não como digitação.
+              const kind = (e.nativeEvent as InputEvent).inputType
+              const picked = (!kind || kind === 'insertReplacementText') && known.includes(value)
+              if (picked || value.includes(',')) add(value)
+              else setText(value)
+            }}
+            onBlur={(e) => { if (!leftWindow(e)) add(text) }}
+            onKeyDown={(e) => {
+              if (isEnter(e)) {
+                e.preventDefault()
+                add(text)
+              } else if (e.key === 'Escape' && text) {
+                e.preventDefault()
+                setText('')
+              } else if (e.key === 'Backspace' && !e.repeat && !text && tags.length) save(tags.slice(0, -1))
+            }}
+          />
+        )}
+        <datalist id={`${id}-list`}>
+          {known.filter((k) => !tags.some((t) => same(t, k))).map((k) => <option key={k} value={k} />)}
+        </datalist>
+      </div>
+    </>
+  )
+}
+
+function Subtasks({ store, task }: { store: SpaceStore; task: Task }) {
+  const [text, setText] = useState('')
+  const [editing, setEditing] = useState<string | null>(null)
+  // A lista vai inteira a cada gravação: parte sempre da mais nova, mesmo antes de a tela redesenhar.
+  const latest = useRef(task.subtasks)
+  useLayoutEffect(() => { latest.current = task.subtasks }, [task.subtasks])
+  function save(change: (list: Subtask[]) => Subtask[]) {
+    const before = latest.current
+    latest.current = change(before)
+    return store.updateTask(task.id, { subtasks: latest.current }, { subtasks: before })
+  }
+  const patch = (id: string, p: Partial<Subtask>) => void save((list) => list.map((s) => (s.id === id ? { ...s, ...p } : s)))
+
+  async function add() {
+    const title = text.trim()
+    setText('')
+    if (!title) return
+    // crypto.randomUUID não existe em http sem TLS; aqui basta ser único dentro da tarefa.
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2)
+    if (!(await save((list) => [...list, { id, title, done: false }]))) setText((t) => (t.trim() ? `${title} ${t}` : title))
+  }
+
+  const total = task.subtasks.length
+  const done = task.subtasks.filter((s) => s.done).length
+  return (
+    <section>
+      <div className="tp-head">
+        <h3 className="prompt">Subtarefas</h3>
+        {total > 0 && (
+          <>
+            <span className="muted num">{done} de {total}</span>
+            <span className="tp-bar" aria-hidden><span style={{ width: `${(done / total) * 100}%` }} /></span>
+          </>
+        )}
+      </div>
+      <ul className="tp-subs">
+        {task.subtasks.map((s) => (
+          <li key={s.id}>
+            <label className="tp-check">
+              <input type="checkbox" checked={s.done} aria-label={s.title} onChange={(e) => patch(s.id, { done: e.target.checked })} />
+            </label>
+            <div className="tp-sub-title">
+              {editing === s.id ? (
+                <InlineInput
+                  label="Subtarefa" value={s.title} maxLength={500}
+                  onDone={(title) => {
+                    setEditing(null)
+                    if (title && title !== s.title) patch(s.id, { title })
+                  }}
+                />
+              ) : (
+                <button type="button" className={s.done ? 'tp-sub-done' : ''} title="Editar" onClick={() => setEditing(s.id)}>{s.title}</button>
+              )}
+            </div>
+            <IconButton label={`Excluir subtarefa ${s.title}`} onClick={() => void save((list) => list.filter((x) => x.id !== s.id))}><X size={16} /></IconButton>
+          </li>
+        ))}
+      </ul>
+      <div className="tp-add">
+        <Plus size={16} aria-hidden />
+        <input
+          className="input" aria-label="Nova subtarefa" placeholder="Adicionar subtarefa" value={text} maxLength={500} enterKeyHint="next"
+          onChange={(e) => setText(e.target.value)}
+          onBlur={(e) => { if (!leftWindow(e)) void add() }}
+          onKeyDown={(e) => {
+            if (isEnter(e)) {
+              e.preventDefault()
+              void add()
+            } else if (e.key === 'Escape' && text) {
+              e.preventDefault()
+              setText('')
+            }
+          }}
+        />
+      </div>
+    </section>
+  )
+}
+
+function Description({ store, task }: { store: SpaceStore; task: Task }) {
+  const draft = useDraft(task.description, async (description, before) => {
+    const saved = await store.updateTask(task.id, { description }, { description: before })
+    if (saved && saved.description !== description) toast('A descrição também mudou em outro aparelho. As duas versões ficaram no texto.')
+    return saved ? saved.description : false
+  })
+  const [editing, setEditing] = useState(false)
+  const root = useRef<HTMLElement>(null)
+  const html = useMemo(() => (editing ? '' : renderMarkdown(draft.text, { checkable: true })), [editing, draft.text])
+
+  useEffect(() => {
+    if (!editing) return
+    const field = root.current!.querySelector('textarea')!
+    // Texto longo: o cursor vai para o fim, mas a tela fica onde a pessoa clicou.
+    field.focus({ preventScroll: true })
+    field.setSelectionRange(field.value.length, field.value.length)
+  }, [editing])
+
+  function onClick(e: MouseEvent<HTMLDivElement>) {
+    const target = e.target as HTMLElement
+    if (target.closest('a')) return
+    const n = target.closest<HTMLElement>('input[data-task]')?.dataset.task
+    if (n !== undefined) {
+      const next = toggleTask(draft.text, Number(n))
+      if (next === draft.text) return e.preventDefault() // caixa escrita em HTML puro: não há o que trocar
+      draft.setText(next)
+      void draft.flush()
+      // O HTML é refeito: devolve o foco à mesma caixa, para quem usa o teclado.
+      requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(`[data-task="${n}"]`)?.focus({ preventScroll: true }))
+      return
+    }
+    if (getSelection()?.isCollapsed !== false) setEditing(true)
+  }
+
+  return (
+    <section ref={root}>
+      <div className="tp-head">
+        <h3 className="prompt">Descrição</h3>
+        <Unsaved state={draft.state} />
+        {!editing && draft.text.trim() && (
+          <button type="button" className="btn btn-ghost tp-edit" onClick={() => setEditing(true)}><Pencil size={14} /> Editar</button>
+        )}
+      </div>
+      {editing ? (
+        <GrowText
+          label="Descrição em Markdown" className="tp-desc-edit" value={draft.text} maxLength={200_000}
+          placeholder="Aceita Markdown: **negrito**, listas, - [ ] caixas…"
+          onChange={(e) => draft.setText(e.target.value)}
+          onBlur={(e) => {
+            void draft.flush()
+            if (!leftWindow(e)) setEditing(false)
+          }}
+          onKeyDown={(e) => {
+            // Esc aqui termina a edição e guarda o texto; não fecha o painel.
+            if (e.key !== 'Escape') return
+            e.preventDefault()
+            e.currentTarget.blur()
+          }}
+        />
+      ) : draft.text.trim() ? (
+        <div className="md tp-desc" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
+      ) : (
+        <button type="button" className="tp-desc-empty" onClick={() => setEditing(true)}>Adicionar descrição…</button>
+      )}
+    </section>
+  )
+}
