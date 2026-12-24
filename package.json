@@ -11,7 +11,11 @@
     "build": "tsc --noEmit && vite build",
     "start": "node --env-file-if-exists=.env server/index.ts",
     "test": "node --test \"test/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check": "tsc --noEmit && npm test && vite build",
+    "test:e2e": "vite build && node --test test/e2e/*.e2e.ts",
+    "semear": "node scripts/semear.ts",
+    "restaurar": "node --env-file-if-exists=.env scripts/restaurar.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -28,6 +32,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "playwright-core": "^1.66.1",
     "typescript": "5.9",
     "vite": "^8.4.5"
   }
