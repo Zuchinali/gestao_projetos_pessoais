@@ -7,14 +7,16 @@
 .docs-side-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 10px 10px 8px 12px; }
 .docs-list { flex: 1; min-height: 0; margin: 0; padding: 2px 8px 12px; overflow-y: auto; list-style: none; }
 .docs-item { display: grid; gap: 1px; padding: 7px 9px; border-radius: var(--radius); color: var(--ink); text-decoration: none; }
-.docs-item:hover { color: var(--accent); }
-.docs-item[aria-current] { background: var(--accent-dim); color: var(--accent); }
+@media (hover: hover) { .docs-item:hover { color: var(--accent); } }
+/* O doc aberto: o negrito diz o que a cor sozinha não diz. */
+.docs-item[aria-current] { background: var(--accent-dim); color: var(--accent); font-weight: 600; }
+.docs-item:active { background: var(--pressed); color: var(--accent); }
 .docs-item:focus-visible { outline-offset: -2px; }
 .docs-item-title { overflow: hidden; font-family: var(--font-mono); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .docs-item-when { color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
 
 /* Só aparece se demorar: trocar de doc não pode piscar. */
-.docs-loading { padding: 24px; color: var(--ink-dim); animation: docs-late 0.15s 0.5s backwards; }
+.docs-loading { padding: 24px; color: var(--ink-dim); animation: docs-late var(--ease) 0.5s backwards; }
 @keyframes docs-late { from { opacity: 0; } }
 
 .docs-doc { --measure: 42rem; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
@@ -34,6 +36,9 @@
 .docs-title input { width: 100%; padding: 2px 0; border: 0; background: none; font: 700 26px/1.25 var(--font-mono); letter-spacing: -0.02em; text-overflow: ellipsis; }
 .docs-title input::placeholder, .docs-text::placeholder { color: var(--ink-dim); opacity: 1; }
 .docs-title input:focus-visible { outline: 0; box-shadow: 0 2px 0 var(--accent); }
+/* Título vazio: o traço muda de cor junto com a frase que aparece embaixo. */
+.docs-title input[aria-invalid='true'] { box-shadow: 0 2px 0 var(--danger); }
+.docs-title .form-error { font-size: 13px; }
 
 .docs-panes { display: flex; flex: 1; min-height: 0; }
 .docs-panes > * { flex: 1 1 0; min-width: 0; padding-block: 8px 48px; overflow-y: auto; }

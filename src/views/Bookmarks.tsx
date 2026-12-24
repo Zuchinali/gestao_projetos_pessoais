@@ -188,7 +188,8 @@ function BookmarkDialog({ store, editing, onClose, onCreated }: {
     <Dialog title={current ? 'Editar bookmark' : 'Novo bookmark'} onClose={leave}>
       <form className="marks-form" noValidate onSubmit={submit}>
         <div className="marks-field">
-          <Field label="Link">
+          {/* O erro é o hint do Field: fica ligado ao campo e é lido na hora. Sem erro, o campo é descrito pelo aviso de link repetido. */}
+          <Field label="Link" hint={error || undefined}>
             <input
               ref={urlInput} className="input" type="url" inputMode="url" value={url} maxLength={2000} placeholder="exemplo.com"
               autoCapitalize="none" autoComplete="off" spellCheck={false}
@@ -196,9 +197,7 @@ function BookmarkDialog({ store, editing, onClose, onCreated }: {
               aria-invalid={Boolean(error)} aria-describedby="marks-url-note"
             />
           </Field>
-          <div id="marks-url-note" role="status">
-            {error ? <p className="form-error">{error}</p> : twin && <p className="marks-twin">Este link já está neste espaço, em “{twin.title}”.</p>}
-          </div>
+          <p id="marks-url-note" className="field-hint" role="status">{twin && `Este link já está neste espaço, em “${twin.title}”.`}</p>
         </div>
         <Field label="Título">
           <input

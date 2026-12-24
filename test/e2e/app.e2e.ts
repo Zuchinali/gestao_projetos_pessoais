@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core'
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from 'playwright-core'
 import { createApp } from '../../server/app.ts'
 import { openDb } from '../../server/db.ts'
 import { addDays } from '../../src/dates.ts'
@@ -196,4 +196,134 @@ test('HTML e link perigosos num doc ficam inertes na visualização', opts, asyn
   assert.equal(await link.getAttribute('href'), null)
   await link.click()
   assert.equal(await page.evaluate('window.__xss'), undefined)
+})
+
+// Fase 1 da rodada 2 (acabamento e acessibilidade). Continuam de onde os cenários acima pararam: no espaço "Casa",
+// com as duas tarefas em "Em andamento".
+const A2 = `${A} e o corredor` // o título que o cenário "sem conexão" deixou
+const C = 'Lixar a parede'
+const cardMenu = (p: Page, title: string) => p.getByRole('button', { name: `Opções de ${title}`, exact: true })
+const focused = (target: Locator) => until(`o foco em ${target}`, () => target.evaluate((el) => el === document.activeElement))
+/** Outra janela com a mesma sessão, para o cenário que precisa de tela ou relógio só dele. */
+async function sameSession(options: BrowserContextOptions = {}) {
+  const other = await browser!.newContext(options)
+  await other.addCookies(await context.cookies())
+  const p = await other.newPage()
+  p.setDefaultTimeout(10_000)
+  return p
+}
+
+test('abrir sem sessão mostra a tela de senha e nunca o app vazio; senha errada marca o campo e devolve o foco', opts, async () => {
+  const p = await (await browser!.newContext()).newPage()
+  p.setDefaultTimeout(10_000)
+  // Roda antes dos scripts da página e anota se a moldura do app chegou a ser desenhada, nem que por um instante.
+  await p.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('nav[aria-label="Espaços"]')) document.documentElement.dataset.moldura = 'sim'
+    }).observe(document, { childList: true, subtree: true })
+  })
+  const frame = () => p.evaluate(() => document.documentElement.dataset.moldura)
+  await p.goto(base)
+  const field = p.getByLabel('Senha')
+  await field.fill('senha errada')
+  await p.getByRole('button', { name: 'Entrar' }).click()
+  await p.getByRole('alert').waitFor()
+  assert.equal(await field.getAttribute('aria-invalid'), 'true')
+  await focused(field)
+  assert.equal(await frame(), undefined)
+  // Com a senha certa a moldura aparece: é a prova de que a anotação acima funciona.
+  await field.fill(PASSWORD)
+  await field.press('Enter')
+  await p.getByRole('heading', { name: 'Casa', level: 1 }).waitFor()
+  assert.equal(await frame(), 'sim')
+  await p.context().close()
+})
+
+test('setas no quadro: para baixo vai ao próximo cartão, para os lados vai à coluna vizinha', opts, async () => {
+  await tab('Quadro').click()
+  await createTask('A fazer', C)
+  // A fazer: [C]. Em andamento: [A2, B].
+  await card(C).focus()
+  await page.keyboard.press('ArrowRight')
+  await focused(card(A2))
+  await page.keyboard.press('ArrowDown')
+  await focused(card(B))
+  // A coluna vizinha é mais curta: vai ao último cartão dela.
+  await page.keyboard.press('ArrowLeft')
+  await focused(card(C))
+})
+
+test('"Mover para o topo" pelo menu do cartão muda a ordem, e o foco fica no cartão', opts, async () => {
+  await cardMenu(page, B).click()
+  await saved('POST', '/move', () => page.getByRole('menuitem', { name: 'Mover para o topo' }).click())
+  await focused(card(B))
+  assert.deepEqual(await screenTitles('Em andamento'), [B, A2])
+  assert.deepEqual(await serverTitles('Em andamento'), [B, A2])
+  // O que mudou é dito ao leitor de tela.
+  await page.locator('[aria-live]', { hasText: `${B} movida para Em andamento, posição 1 de 2` }).first().waitFor({ state: 'attached' })
+})
+
+test('aviso de erro tem role="alert" e continua na tela até ser dispensado', opts, async () => {
+  const p = await sameSession()
+  // Relógio do Playwright: um minuto passa sem o teste esperar um minuto.
+  await p.clock.install()
+  await p.route('**/api/tasks/*/move', (r) => r.fulfill({ status: 500, json: { error: 'Falha de teste.' } }))
+  await p.goto(base)
+  await cardMenu(p, A2).click()
+  await p.getByRole('menuitem', { name: 'Mover para o topo' }).click()
+  const alert = p.getByRole('alert').filter({ hasText: 'Falha de teste.' })
+  await alert.waitFor()
+  // Controle: um temporizador da página, marcado para daqui a meio minuto, dispara com o avanço do relógio.
+  await p.evaluate(() => void setTimeout(() => (document.documentElement.dataset.passou = 'sim'), 30_000))
+  await p.clock.fastForward(60_000)
+  assert.equal(await p.evaluate(() => document.documentElement.dataset.passou), 'sim')
+  assert.ok(await alert.isVisible())
+  // A gravação recusada não ficou valendo: a tela volta ao que o servidor tem.
+  assert.deepEqual(await serverTitles('Em andamento'), [B, A2])
+  await until('a ordem do servidor de volta na tela', async () =>
+    (await p.getByRole('region', { name: 'Em andamento' }).locator('[aria-roledescription="cartão"]').allInnerTexts()).join() === [B, A2].join())
+  await p.getByRole('button', { name: 'Dispensar' }).click()
+  await alert.waitFor({ state: 'detached' })
+  await p.context().close()
+})
+
+test('a confirmação de excluir abre com o foco em Cancelar', opts, async () => {
+  await cardMenu(page, C).click()
+  await page.getByRole('menuitem', { name: 'Excluir' }).click()
+  const confirm = page.getByRole('alertdialog', { name: `Excluir "${C}"?` })
+  await focused(confirm.getByRole('button', { name: 'Cancelar' }))
+  // Um Enter a mais não apaga nada.
+  await page.keyboard.press('Enter')
+  await confirm.waitFor({ state: 'detached' })
+  await card(C).waitFor()
+  assert.ok(await serverTask(C))
+})
+
+test('em 375x812, a gaveta de espaços deixa o resto inerte e fecha com Esc devolvendo o foco', opts, async () => {
+  const p = await sameSession({ viewport: { width: 375, height: 812 } })
+  await p.goto(base)
+  // Pelo atributo, não pelo papel: com a gaveta aberta o botão fica na parte inerte, fora da árvore de acessibilidade.
+  const toggle = p.locator('button[aria-label="Espaços"]')
+  const drawer = p.getByRole('navigation', { name: 'Espaços' })
+  await toggle.click()
+  await p.locator('.main[inert]').waitFor({ state: 'attached' })
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  await until('o foco dentro da gaveta', () => drawer.locator(':focus').count())
+  await p.keyboard.press('Escape')
+  await p.locator('.main:not([inert])').waitFor({ state: 'attached' })
+  await focused(toggle)
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  await p.context().close()
+})
+
+test('o título da aba do navegador diz a aba, o espaço e o item aberto', opts, async () => {
+  const title = (expected: string) => until(`o título "${expected}"`, async () => (await page.title()) === expected)
+  await title('Quadro · Casa · Projetos')
+  await tab('Gantt').click()
+  await title('Gantt · Casa · Projetos')
+  await tab('Quadro').click()
+  await card(A2).click()
+  await title(`${A2} · Quadro · Casa · Projetos`)
+  await page.getByRole('dialog', { name: A2 }).getByRole('button', { name: 'Fechar' }).click()
+  await title('Quadro · Casa · Projetos')
 })

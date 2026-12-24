@@ -3,9 +3,9 @@ import {
   FileText, FolderPlus, Gamepad2, Heart, House, LibraryBig, Lightbulb, LogOut, MenuIcon, MoreHorizontal, Palette, Pencil, Plane,
   Plus, Rocket, RotateCw, ShoppingCart, Sprout, SquareKanban, Target, Trash2, Wrench, type LucideIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import type { Space } from '../shared/types.ts'
-import { login, logout, useNet } from './api.ts'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import type { Space, SpaceData } from '../shared/types.ts'
+import { getNet, login, logout, read, useNet } from './api.ts'
 import { today } from './dates.ts'
 import { closeItem, go, href, TABS, useRoute, type Route, type Tab } from './router.ts'
 import { useSpaces, useSpaceStore, type SpaceStore } from './store.ts'
@@ -44,32 +44,69 @@ function Login() {
   const [busy, setBusy] = useState(false)
   // Uma janela modal aberta (painel da tarefa) ficaria por cima desta tela.
   const [host, setHost] = useState<HTMLDialogElement | null>(null)
+  // Sessão vencida no meio de um texto: depois da senha, o foco volta para onde estava.
+  const [before] = useState(() => document.activeElement as HTMLElement | null)
   useEffect(() => {
     host?.showModal()
     host?.querySelector('input')?.focus()
-  }, [host])
+    return () => before?.focus?.()
+  }, [host, before])
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
+    const field = e.currentTarget.querySelector('input')!
     setBusy(true)
-    const problem = await login(String(new FormData(e.currentTarget).get('password')))
-    if (problem) {
-      setError(problem)
-      setBusy(false)
-    }
+    const problem = await login(field.value)
+    if (!problem) return
+    setError(problem)
+    setBusy(false)
+    // O botão, desabilitado durante o envio, perdeu o foco: ele volta ao campo, com a senha selecionada para digitar por cima.
+    field.focus()
+    field.select()
   }
   return (
     <dialog ref={setHost} closedby="none" className="login-dialog" aria-label="Entrar" onCancel={(e) => e.preventDefault()} onClose={reopen}>
       <div className="login">
         <form onSubmit={submit}>
           <h1><span className="cursor">Projetos</span></h1>
-          <Field label="Senha">
-            <input className="input" type="password" name="password" autoComplete="current-password" required />
+          {/* O erro é o hint do Field: fica ligado ao campo (aria-describedby) e é lido quando aparece. */}
+          <Field label="Senha" hint={error || undefined}>
+            <input
+              className="input" type="password" name="password" autoComplete="current-password" required
+              aria-invalid={Boolean(error)} onChange={() => setError('')}
+            />
           </Field>
-          {error && <p className="form-error" role="alert">{error}</p>}
           <button className="btn btn-primary" disabled={busy}>{busy ? 'Entrando…' : 'Entrar'}</button>
         </form>
       </div>
     </dialog>
+  )
+}
+
+/** "$ carregando", só se demorar meio segundo: antes disso piscaria. Sem conexão, diz isso na hora. */
+function Loading() {
+  const { locked, offline } = useNet()
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    // Com a tela de senha por cima o tempo não conta: recomeça depois de entrar.
+    setSlow(false)
+    if (locked) return
+    const t = setTimeout(() => setSlow(true), 500)
+    return () => clearTimeout(t)
+  }, [locked])
+  return (
+    <div className="loading" role="status">
+      {(slow || offline) && <p className="prompt">{offline ? 'sem conexão, tentando de novo' : 'carregando'}</p>}
+    </div>
+  )
+}
+
+/** A marca sozinha, igual à do index.html (que aparece antes do JavaScript), enquanto a lista de espaços não chega. */
+function Boot() {
+  return (
+    <div className="boot">
+      <h1><span className="cursor">Projetos</span></h1>
+      <Loading />
+    </div>
   )
 }
 
@@ -90,37 +127,97 @@ function Shell() {
   }, [spaces, space])
   useEffect(() => setDrawer(false), [route.spaceId, route.tab])
   const nav = useRef<HTMLElement>(null)
-  useEffect(() => {
-    if (drawer) nav.current!.querySelector<HTMLElement>('.space-link, button')?.focus()
-  }, [drawer])
-  function onNavKey(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || !drawer || (e.target as HTMLElement).closest('[popover]')) return
+  const view = useRef<HTMLElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+  // Gaveta de espaços do celular. Abrir põe uma entrada no histórico: o Voltar do aparelho fecha a gaveta em vez de
+  // sair da tela. Fechar por outro caminho tira essa entrada.
+  const openDrawer = () => {
+    history.pushState({ drawer: true }, '')
+    setDrawer(true)
+  }
+  const closeDrawer = () => {
     setDrawer(false)
-    document.querySelector<HTMLElement>('.menu-toggle')?.focus()
+    if (history.state?.drawer) history.back()
   }
   useEffect(() => {
-    document.title = space ? `${space.name} · Projetos` : 'Projetos'
+    if (!drawer) return
+    nav.current!.querySelector<HTMLElement>('.space-link, button')?.focus()
+    const off = new AbortController()
+    const opts = { signal: off.signal }
+    addEventListener('popstate', () => setDrawer(false), opts)
+    // O Esc dado num menu ou numa janela fecha só o menu ou a janela.
+    addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !(e.target as HTMLElement).closest('[popover], dialog')) closeDrawer()
+    }, opts)
+    // Celular deitado ou janela alargada: a barra lateral volta a ser fixa, e o resto não pode continuar travado.
+    matchMedia('(min-width: 761px)').addEventListener('change', closeDrawer, opts)
+    return () => {
+      off.abort()
+      toggle.current?.focus()
+    }
+  }, [drawer])
+  // Com um espaço aberto, quem escreve o título da aba do navegador é o SpaceView.
+  useEffect(() => {
+    if (!space) document.title = 'Projetos'
   }, [space])
 
   async function save(values: Pick<Space, 'name' | 'color' | 'icon'>) {
     setEditing(null)
     if (editing === 'new') {
       const created = await create(values)
-      if (created) go({ spaceId: created.id })
+      // Criado pela gaveta: a entrada dela no histórico dá lugar à do espaço novo.
+      if (created) go({ spaceId: created.id }, { replace: Boolean(history.state?.drawer) })
     } else if (editing) await update(editing.id, values)
   }
   async function confirmRemove(s: Space) {
+    // O que vai junto, em números. A leitura que falha ou demora (sem conexão ela fica tentando) não segura a pergunta.
+    const data = await Promise.race([
+      read<SpaceData>(`spaces/${s.id}`).catch(() => null),
+      new Promise<null>((r) => setTimeout(r, 2000, null)),
+    ])
+    // A sessão venceu e a tela de senha entrou: a pergunta não abre por cima dela. Depois de entrar, é pedir de novo.
+    if (getNet().locked) return
+    const count = (list: unknown[], one: string) => (list.length ? [`${list.length} ${one}${list.length > 1 ? 's' : ''}`] : [])
+    const details = data ? [...count(data.tasks, 'tarefa'), ...count(data.docs, 'doc'), ...count(data.bookmarks, 'bookmark')] : []
     const ok = await confirmDialog({
       title: `Excluir "${s.name}"?`,
-      message: 'As tarefas, os docs e os bookmarks deste espaço serão apagados para sempre.',
+      message: details.length
+        ? 'Serão apagados para sempre, junto com o espaço:'
+        : data
+          ? 'O espaço está vazio. Ele será apagado para sempre.'
+          : 'As tarefas, os docs e os bookmarks deste espaço serão apagados para sempre.',
+      details,
       action: 'Excluir espaço',
     })
-    if (ok) await remove(s.id)
+    if (!ok) return
+    // A linha some, e o foco com ela: ele passa para o espaço vizinho, em vez de cair no começo da página. No setTimeout,
+    // porque só dá para focar depois de a janela da pergunta fechar e a linha sair da tela.
+    const links = nav.current!.querySelectorAll<HTMLElement>('.space-link')
+    const i = spaces!.findIndex((x) => x.id === s.id)
+    const next = links[i + 1] ?? links[i - 1]
+    setTimeout(() => next?.focus())
+    await remove(s.id)
   }
+
+  if (!spaces && !error) return <Boot />
 
   return (
     <div className="app">
-      <nav ref={nav} className={drawer ? 'sidebar open' : 'sidebar'} aria-label="Espaços" onKeyDown={onNavKey}>
+      {/* O href é só o endereço atual: "#conteudo" trocaria a rota, que mora no #. */}
+      <a
+        className="btn skip" href={href(route)} inert={drawer}
+        onClick={(e) => {
+          e.preventDefault()
+          // Focável só agora: com tabindex fixo, todo clique em área vazia deixaria o foco no <main> em vez do body.
+          const v = view.current!
+          v.tabIndex = -1
+          v.focus()
+          v.addEventListener('blur', () => v.removeAttribute('tabindex'), { once: true })
+        }}
+      >
+        Pular para o conteúdo
+      </a>
+      <nav ref={nav} className={drawer ? 'sidebar open' : 'sidebar'} aria-label="Espaços">
         <div className="sidebar-head">
           <h2 className="prompt">Espaços</h2>
           <IconButton label="Novo espaço" onClick={() => setEditing('new')}><Plus size={18} /></IconButton>
@@ -130,7 +227,13 @@ function Shell() {
             <li key={s.id} className={s.id === space?.id ? 'space-row active' : 'space-row'}>
               <a
                 className="space-link" href={href({ spaceId: s.id, tab: route.tab })} aria-current={s.id === space?.id ? 'page' : undefined}
-                onClick={() => setDrawer(false)}
+                onClick={(e) => {
+                  if (!drawer) return
+                  // A entrada da gaveta no histórico dá lugar à do espaço escolhido: o Voltar não passa por uma gaveta já fechada.
+                  e.preventDefault()
+                  if (s.id === space?.id) closeDrawer()
+                  else go({ spaceId: s.id, tab: route.tab }, { replace: true })
+                }}
               >
                 <SpaceIcon space={s} />
                 <span>{s.name}</span>
@@ -154,11 +257,12 @@ function Shell() {
           <button type="button" className="btn btn-ghost" onClick={logout}><LogOut size={16} /> Sair</button>
         </div>
       </nav>
-      <button type="button" className="scrim" aria-label="Fechar menu" onClick={() => setDrawer(false)} />
+      <button type="button" className="scrim" aria-label="Fechar menu" onClick={closeDrawer} />
 
-      <main className="main">
+      {/* Com a gaveta aberta, o que está atrás dela não recebe foco nem é lido. */}
+      <div className="main" inert={drawer}>
         <header className="topbar">
-          <IconButton label="Espaços" className="menu-toggle" aria-expanded={drawer} onClick={() => setDrawer(true)}><MenuIcon size={20} /></IconButton>
+          <IconButton ref={toggle} label="Espaços" className="menu-toggle" aria-expanded={drawer} onClick={openDrawer}><MenuIcon size={20} /></IconButton>
           {space && (
             <>
               <div className="topbar-space">
@@ -180,9 +284,9 @@ function Shell() {
           <SaveState />
           <ThemeToggle />
         </header>
-        <div className="view">
+        <main ref={view} className="view">
           {space ? (
-            <SpaceView key={space.id} spaceId={space.id} route={route} onMissing={reload} />
+            <SpaceView key={space.id} space={space} route={route} onMissing={reload} />
           ) : !spaces ? (
             error && <LoadError message={error} retry={reload} />
           ) : (
@@ -193,8 +297,8 @@ function Shell() {
               </EmptyState>
             )
           )}
-        </div>
-      </main>
+        </main>
+      </div>
 
       {editing && <SpaceDialog space={editing === 'new' ? null : editing} count={spaces?.length ?? 0} onClose={() => setEditing(null)} onSave={save} />}
     </div>
@@ -222,16 +326,23 @@ function LoadError({ message, retry }: { message: string; retry: () => Promise<v
   )
 }
 
-function SpaceView({ spaceId, route, onMissing }: { spaceId: number; route: Route; onMissing: () => void }) {
-  const { data, ...actions } = useSpaceStore(spaceId)
+function SpaceView({ space, route, onMissing }: { space: Space; route: Route; onMissing: () => void }) {
+  const { data, ...actions } = useSpaceStore(space.id)
   const { missing, error, reload } = actions
   // Excluído em outro aparelho: com a lista de espaços em dia, o Shell abre outro em vez de a tela ficar vazia.
   useEffect(() => {
     if (missing) onMissing()
   }, [missing, onMissing])
-  if (!data) return error ? <LoadError message={error} retry={reload} /> : null
+  // O item aberto: o doc (docs) ou a tarefa (quadro e gantt). O nome dele abre o título da aba do navegador.
+  const doc = route.tab === 'docs' ? data?.docs.find((d) => d.id === route.itemId) : undefined
+  const task = route.tab === 'quadro' || route.tab === 'gantt' ? data?.tasks.find((t) => t.id === route.itemId) : undefined
+  const item = doc ?? task
+  const title = [item && (item.title.trim() || 'Sem título'), TAB_INFO[route.tab].label, space.name, 'Projetos'].filter(Boolean).join(' · ')
+  useEffect(() => {
+    document.title = title
+  }, [title])
+  if (!data) return error ? <LoadError message={error} retry={reload} /> : <Loading />
   const store: SpaceStore = { ...actions, data }
-  const task = data.tasks.find((t) => t.id === route.itemId)
   const views = {
     quadro: () => <Board store={store} />,
     gantt: () => <Gantt store={store} />,
@@ -241,9 +352,7 @@ function SpaceView({ spaceId, route, onMissing }: { spaceId: number; route: Rout
   return (
     <>
       {views[route.tab]()}
-      {task && (route.tab === 'quadro' || route.tab === 'gantt') && (
-        <TaskPanel key={task.id} store={store} task={task} onClose={() => closeItem(route)} />
-      )}
+      {task && <TaskPanel key={task.id} store={store} task={task} onClose={() => closeItem(route)} />}
     </>
   )
 }

@@ -434,6 +434,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
     refocus.current = null
   }, [html])
 
+  const untitled = !title.text.trim()
   const states = [title.state, content.state]
   const failed = !conflict && !gone && states.includes('error')
   const status = conflict || gone || failed ? 'Não salvo' : states.includes('saving') ? 'Salvando…' : clean ? 'Salvo' : 'Não salvo'
@@ -496,6 +497,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
         <input
           ref={titleInput} value={title.text} onChange={(e) => title.setText(e.target.value)} onBlur={title.flush}
           aria-label="Título do doc" placeholder="Sem título" maxLength={300} autoComplete="off"
+          aria-invalid={untitled} aria-describedby={untitled ? 'docs-title-note' : undefined}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
             e.preventDefault()
@@ -503,6 +505,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
             else textarea.current!.focus()
           }}
         />
+        {untitled && <p id="docs-title-note" className="form-error" role="alert">Título vazio não é salvo: ao sair do campo, volta o anterior.</p>}
       </div>
 
       <div className="docs-panes">

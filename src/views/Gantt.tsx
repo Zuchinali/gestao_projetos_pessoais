@@ -1,4 +1,4 @@
-import { CalendarPlus, Check, ChevronRight, CircleAlert, SquareKanban } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CalendarPlus, Check, ChevronRight, CircleAlert, SquareKanban } from 'lucide-react'
 import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent,
@@ -201,7 +201,6 @@ function Chart({ store, byStatus, dated, undated }: {
           ))}
         </div>
         <button type="button" className="btn" onClick={goToday}>Hoje</button>
-        <span className="gantt-touch">Toque na tarefa para mudar as datas</span>
         <ul className="gantt-legend" aria-label="Colunas">
           {store.data.statuses.map((s) => <li key={s.id}><span className="status" style={colorVar(s.color)}><span>{s.name}</span></span></li>)}
         </ul>
@@ -235,7 +234,12 @@ function Chart({ store, byStatus, dated, undated }: {
                       </button>
                     </div>
                     <div className="gantt-lane">
-                      {open && <span className="gantt-hint">Clique em um dia ou arraste para agendar</span>}
+                      {open && (
+                        <>
+                          <span className="gantt-hint">Clique em um dia ou arraste para agendar</span>
+                          <span className="gantt-hint gantt-touch">Toque na tarefa para agendar</span>
+                        </>
+                      )}
                     </div>
                   </div>
                   {open && (
@@ -260,10 +264,8 @@ const Header = memo(function Header({ start, end, zoom, now }: Span & { zoom: Zo
   const cell = (s: Segment, className: string) => (
     <span key={s.day} className={className} style={{ '--days': s.days } as CSSProperties}><span>{s.label}</span></span>
   )
-  const minorClass = (s: Segment) => {
-    if (now >= s.day && now < s.day + s.days) return 'gantt-cell now'
-    return zoom === 'day' && weekday(s.day) > 4 ? 'gantt-cell off' : 'gantt-cell'
-  }
+  // O fim de semana não precisa de classe: é a faixa de fundo de .gantt-minor, a mesma da grade.
+  const minorClass = (s: Segment) => (now >= s.day && now < s.day + s.days ? 'gantt-cell now' : 'gantt-cell')
   return (
     <div className="gantt-dates num" aria-hidden>
       <div className="gantt-major">{major.map((s) => cell(s, 'gantt-cell'))}</div>
@@ -429,7 +431,9 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: Ro
     const year = fromDay(before ? span.end : span.start).slice(0, 4)
     bar = (
       <button {...common} className={before ? 'gantt-far' : 'gantt-far after'} onClick={() => view.open(task.id)}>
-        {before ? `← ${year}` : `${year} →`}
+        {before && <ArrowLeft size={12} aria-hidden />}
+        {year}
+        {!before && <ArrowRight size={12} aria-hidden />}
       </button>
     )
   } else {
@@ -438,8 +442,9 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: Ro
     const to = Math.max(start, Math.min(end, span.end))
     const size = Math.max(6, (to - from + 1) * px - 2)
     const at = { left: (from - start) * px + 1, width: size }
-    // ponytail: largura do texto estimada em 7 px por letra; medir com canvas se títulos errarem o lado.
-    const inside = task.title.length * 7 + (done ? 38 : 20) <= size
+    // ponytail: 7,2 px por letra (mono de 12 px, 0,6 em). Letra que a fonte embutida não tem pode errar o lado;
+    // medir com canvas se acontecer.
+    const inside = task.title.length * 7.2 + (done ? 38 : 20) <= size
     const cutStart = span.start < start
     const cutEnd = span.end > end
     const className = [

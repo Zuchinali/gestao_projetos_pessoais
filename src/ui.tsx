@@ -1,6 +1,6 @@
 import { Check, X } from 'lucide-react'
 import {
-  useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore,
+  cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode, type SyntheticEvent,
 } from 'react'
 import { PALETTE, type Priority } from '../shared/types.ts'
@@ -61,21 +61,36 @@ export function ThemeToggle() {
     <IconButton
       label="Alternar tema" className="theme-toggle"
       onClick={() => {
-        const { dataset } = document.documentElement
-        dataset.theme = dataset.theme === 'light' ? 'dark' : 'light'
-        remember('tema', dataset.theme)
+        const swap = () => {
+          const { dataset } = document.documentElement
+          dataset.theme = dataset.theme === 'light' ? 'dark' : 'light'
+          remember('tema', dataset.theme)
+        }
+        // Onde o navegador sabe, a tela inteira esmaece de um tema para o outro, em vez de cada peça mudar no seu tempo.
+        if (document.startViewTransition) document.startViewTransition(swap)
+        else swap()
       }}
     />
   )
 }
 
+/**
+ * Rótulo em volta do campo. `hint` é a descrição do campo (aria-describedby). Com aria-invalid no campo, o hint é a
+ * mensagem de erro: fica em --danger (styles.css) e é lido na hora em que aparece.
+ */
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+  const id = useId()
+  const control = hint && isValidElement<ComponentProps<'input'>>(children) ? children : null
+  const invalid = control?.props['aria-invalid']
   return (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      {children}
-      {hint && <span className="field-hint">{hint}</span>}
-    </label>
+    <div className="field">
+      <label>
+        <span className="field-label">{label}</span>
+        {control ? cloneElement(control, { 'aria-describedby': id }) : children}
+      </label>
+      {/* Fora do <label>: dentro dele o hint entraria no nome do campo e seria lido duas vezes. */}
+      {hint && <span id={id} className="field-hint" role={invalid === true || invalid === 'true' ? 'alert' : undefined}>{hint}</span>}
+    </div>
   )
 }
 
@@ -134,9 +149,12 @@ export const reopen = (e: SyntheticEvent<HTMLDialogElement>) => {
   if (e.target === el && el.isConnected && !el.open) el.showModal()
 }
 
-/** Janela modal nativa: prende o foco, fecha com Esc e com clique fora. `side` = painel lateral (tela cheia no celular). */
-export function Dialog({ title, onClose, children, side = false, hideTitle = false }: {
-  title: string; onClose: () => void; children: ReactNode; side?: boolean; hideTitle?: boolean
+/**
+ * Janela modal nativa: prende o foco, fecha com Esc e com clique fora. `side` = painel lateral (tela cheia no celular).
+ * `describedBy` = id do texto que o leitor de tela lê ao abrir; a janela vira um alerta (é a confirmação).
+ */
+export function Dialog({ title, onClose, children, side = false, hideTitle = false, describedBy }: {
+  title: string; onClose: () => void; children: ReactNode; side?: boolean; hideTitle?: boolean; describedBy?: string
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const downOnBackdrop = useRef(false)
@@ -155,7 +173,7 @@ export function Dialog({ title, onClose, children, side = false, hideTitle = fal
     <dialog
       ref={ref}
       className={side ? 'dialog dialog-side' : 'dialog'}
-      aria-label={title}
+      aria-label={title} aria-describedby={describedBy} role={describedBy ? 'alertdialog' : undefined}
       onCancel={(e) => {
         if (e.target !== e.currentTarget) return
         e.preventDefault()
@@ -200,6 +218,9 @@ export function Menu({ label, trigger, items, className = 'icon-btn', extra, tit
   useLayoutEffect(() => {
     const el = pop.current
     if (!open || !el) return
+    // Ao fechar por Esc, Tab ou escolha, o navegador devolve o foco a quem o tinha na abertura. Nem todo navegador foca
+    // o botão no clique (Safari): sem isto o foco voltaria para o começo da página.
+    button.current!.focus({ preventScroll: true })
     el.showPopover()
     const b = button.current!.getBoundingClientRect()
     const { offsetWidth: w, offsetHeight: h } = el
@@ -269,9 +290,11 @@ export function Menu({ label, trigger, items, className = 'icon-btn', extra, tit
 }
 
 // Avisos e confirmações podem ser chamados de qualquer lugar; <Overlays/> (montado uma vez no App) e cada Dialog os desenham.
-type Toast = { id: number; text: string; kind: 'info' | 'error' }
-type Confirm = { title: string; message: string; action: string; danger: boolean; resolve: (ok: boolean) => void }
-let overlays: { toasts: Toast[]; confirm: Confirm | null } = { toasts: [], confirm: null }
+type ToastAction = { label: string; run: () => void }
+type Toast = { id: number; text: string; kind: 'info' | 'error'; action?: ToastAction }
+type Confirm = { title: string; message: string; details?: string[]; action: string; danger: boolean; resolve: (ok: boolean) => void }
+let overlays: { toasts: Toast[]; confirm: Confirm | null; said: { id: number; text: string } } =
+  { toasts: [], confirm: null, said: { id: 0, text: '' } }
 const listeners = new Set<() => void>()
 const setOverlays = (patch: Partial<typeof overlays>) => {
   overlays = { ...overlays, ...patch }
@@ -280,46 +303,79 @@ const setOverlays = (patch: Partial<typeof overlays>) => {
 let toastId = 0
 const dismiss = (id: number) => setOverlays({ toasts: overlays.toasts.filter((t) => t.id !== id) })
 
-export function toast(text: string, kind: Toast['kind'] = 'info') {
-  if (overlays.toasts.some((t) => t.text === text)) return
+/**
+ * Aviso no pé da tela. O de erro fica até ser dispensado; os outros somem sozinhos. `action` põe um botão no aviso
+ * ("Desfazer"): apertar roda `run` e fecha o aviso.
+ */
+export function toast(text: string, kind: Toast['kind'] = 'info', { action }: { action?: ToastAction } = {}) {
+  // Com ação, cada aviso vale por si: dois "Tarefa excluída · Desfazer" seguidos desfazem coisas diferentes.
+  if (!action && overlays.toasts.some((t) => t.text === text)) return
   const id = ++toastId
-  setOverlays({ toasts: [...overlays.toasts.slice(-2), { id, text, kind }] })
-  setTimeout(() => dismiss(id), kind === 'error' ? 7000 : 3500)
+  const shown = overlays.toasts
+  // Cabem três. Sai primeiro o mais antigo dos que somem sozinhos; erro só sai antes da hora se os três forem erros.
+  const out = shown.length < 3 ? null : (shown.find((t) => t.kind !== 'error') ?? shown[0])
+  setOverlays({ toasts: [...shown.filter((t) => t !== out), { id, text, kind, action }] })
+  // Com ação, fica o tempo de alcançar o botão.
+  if (kind !== 'error') setTimeout(() => dismiss(id), action ? 8000 : 3500)
 }
 
-/** `await confirmDialog({...})` → true se a pessoa confirmou. */
-export function confirmDialog({ title, message, action, danger = true }: {
-  title: string; message: string; action: string; danger?: boolean
+/** Diz `text` ao leitor de tela sem mostrar nada: "Movida para Em andamento, posição 2 de 5". */
+export function announce(text: string) {
+  setOverlays({ said: { id: ++toastId, text } })
+}
+
+/** `await confirmDialog({...})` → true se a pessoa confirmou. `details` = linhas do que será apagado ("12 tarefas"). */
+export function confirmDialog({ title, message, details, action, danger = true }: {
+  title: string; message: string; details?: string[]; action: string; danger?: boolean
 }): Promise<boolean> {
-  return new Promise((resolve) => setOverlays({ confirm: { title, message, action, danger, resolve } }))
+  return new Promise((resolve) => setOverlays({ confirm: { title, message, details, action, danger, resolve } }))
 }
 
 const useOverlays = () =>
   useSyncExternalStore((l) => { listeners.add(l); return () => void listeners.delete(l) }, () => overlays)
 
+/** Os avisos e a região dos anúncios de announce(). */
 function Toasts() {
-  const { toasts, confirm } = useOverlays()
+  const { toasts, confirm, said } = useOverlays()
   const host = useRef<HTMLDivElement>(null)
-  // Reabrir o popover o leva para cima de qualquer janela modal aberta depois dele.
+  // Cada janela aberta tem a sua cópia. O que já foi lido antes de esta existir não é lido de novo.
+  const [since] = useState(toastId)
   useEffect(() => {
     const el = host.current!
-    if (el.matches(':popover-open')) el.hidePopover()
+    // Reabrir o popover o leva para cima de uma janela modal aberta depois dele. Sem janela por cima ele fica como
+    // está: reabrir faria os avisos que já estão na tela entrarem de novo.
+    const covered = !el.closest(':modal') && document.querySelector(':modal')
+    if (el.matches(':popover-open')) {
+      if (toasts.length && !covered) return
+      el.hidePopover()
+    }
     if (toasts.length) el.showPopover()
   }, [toasts, confirm])
   return (
-    <div ref={host} popover="manual" className="toasts" role="status">
-      {toasts.map((t) => (
-        <div key={t.id} className={`toast toast-${t.kind}`}>
-          <span>{t.text}</span>
-          <IconButton label="Dispensar" onClick={() => dismiss(t.id)}><X size={16} /></IconButton>
-        </div>
-      ))}
-    </div>
+    <>
+      {/* A key troca o nó a cada anúncio: o mesmo texto duas vezes é lido duas vezes. top: 0 para não somar 1px de rolagem ao painel. */}
+      <div className="sr-only" style={{ top: 0 }} aria-live="polite">
+        {said.id > since && <span key={said.id}>{said.text}</span>}
+      </div>
+      <div ref={host} popover="manual" className="toasts">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast toast-${t.kind}`}>
+            {/* O papel fica só no texto, para o leitor de tela não ler junto os nomes dos botões. */}
+            <span role={t.id <= since ? undefined : t.kind === 'error' ? 'alert' : 'status'}>{t.text}</span>
+            {t.action && (
+              <button type="button" className="btn toast-action" onClick={() => { dismiss(t.id); t.action!.run() }}>{t.action.label}</button>
+            )}
+            <IconButton label="Dispensar" onClick={() => dismiss(t.id)}><X size={16} /></IconButton>
+          </div>
+        ))}
+      </div>
+    </>
   )
 }
 
 export function Overlays() {
   const { confirm } = useOverlays()
+  const text = useId()
   const answer = (ok: boolean) => {
     confirm?.resolve(ok)
     setOverlays({ confirm: null })
@@ -327,11 +383,15 @@ export function Overlays() {
   return (
     <>
       {confirm && (
-        <Dialog title={confirm.title} onClose={() => answer(false)}>
-          <p className="confirm-text">{confirm.message}</p>
+        <Dialog title={confirm.title} onClose={() => answer(false)} describedBy={text}>
+          <div id={text} className="confirm-text">
+            <p>{confirm.message}</p>
+            {!!confirm.details?.length && <ul>{confirm.details.map((d, i) => <li key={i}>{d}</li>)}</ul>}
+          </div>
           <footer className="dialog-foot">
-            <button type="button" className="btn" onClick={() => answer(false)}>Cancelar</button>
-            <button type="button" className={confirm.danger ? 'btn btn-danger' : 'btn btn-primary'} data-autofocus onClick={() => answer(true)}>
+            {/* O foco abre em Cancelar: um Enter a mais não apaga nada. */}
+            <button type="button" className="btn" data-autofocus onClick={() => answer(false)}>Cancelar</button>
+            <button type="button" className={confirm.danger ? 'btn btn-danger' : 'btn btn-primary'} onClick={() => answer(true)}>
               {confirm.action}
             </button>
           </footer>

@@ -8,14 +8,14 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
-  ArrowLeft, ArrowRight, CalendarDays, ListChecks, Maximize2, MoreHorizontal, Pencil, Plus, TextAlignStart, Trash2,
+  ArrowLeft, ArrowRight, ArrowUpToLine, CalendarDays, ListChecks, Maximize2, MoreHorizontal, Pencil, Plus, TextAlignStart, Trash2,
 } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react'
 import type { Status, Task } from '../../shared/types.ts'
 import { formatDate, formatDue, isOverdue } from '../dates.ts'
 import { go } from '../router.ts'
 import { moveBefore, type SpaceStore } from '../store.ts'
-import { ColorPicker, colorVar, confirmDialog, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES } from '../ui.tsx'
+import { announce, ColorPicker, colorVar, confirmDialog, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES } from '../ui.tsx'
 import { confirmRemoveTask, GrowText, InlineInput, isEnter, leftWindow, PriorityFlag, priorityItems } from './TaskPanel.tsx'
 import './Board.css'
 
@@ -172,6 +172,26 @@ export function Board({ store }: { store: SpaceStore }) {
     requestAnimationFrame(() => board.current?.scrollTo({ left: board.current.scrollWidth }))
   }
 
+  /**
+   * Setas levam o foco de cartão em cartão: para cima e para baixo na coluna; para os lados, ao cartão da mesma posição
+   * na coluna vizinha (o último, se ela for mais curta; coluna vazia é pulada). Com um cartão pego (Espaço), as setas
+   * são do dnd-kit. Só vale com o foco no título de um cartão: campos de texto e menus ficam de fora.
+   */
+  function onArrow(e: KeyboardEvent<HTMLDivElement>) {
+    const from = e.target as HTMLElement
+    const [across, down] = [{ ArrowLeft: -1, ArrowRight: 1 }[e.key], { ArrowUp: -1, ArrowDown: 1 }[e.key]]
+    if (activeId !== null || (!across && !down) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    if (!from.matches('.bd-list > .bd-card > .bd-title')) return
+    // Sem isto a seta também rolaria a lista.
+    e.preventDefault()
+    const lists = [...e.currentTarget.querySelectorAll('.bd-list')].map((l) => [...l.querySelectorAll<HTMLElement>('.bd-title')])
+    const col = lists.findIndex((l) => l.includes(from))
+    const row = lists[col]!.indexOf(from)
+    let next = down ? lists[col]![row + down] : undefined
+    for (let c = col + (across ?? 0); across && !next && lists[c]; c += across) next = lists[c]![Math.min(row, lists[c]!.length - 1)]
+    next?.focus()
+  }
+
   const activeTask = tasks.find((t) => t.id === activeId)
   const activeStatus = statuses.find((s) => colId(s.id) === activeId)
 
@@ -186,7 +206,7 @@ export function Board({ store }: { store: SpaceStore }) {
       }}
       onDragStart={({ active }) => setActiveId(active.id)} onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={reset}
     >
-      <div ref={board} className={activeId === null ? 'bd' : 'bd bd-dragging'}>
+      <div ref={board} className={activeId === null ? 'bd' : 'bd bd-dragging'} onKeyDown={onArrow}>
         <SortableContext items={statuses.map((s) => colId(s.id))} strategy={horizontalListSortingStrategy}>
           {statuses.map((s, i) => <Column key={s.id} store={store} status={s} index={i} tasks={columns.get(s.id)!} />)}
         </SortableContext>
@@ -205,7 +225,7 @@ export function Board({ store }: { store: SpaceStore }) {
             <CardInfo task={activeTask} status={statuses.find((s) => s.id === activeTask.status_id)} />
           </div>
         ) : activeStatus ? (
-          <div className="bd-col bd-lift">
+          <div className="bd-col bd-lift" data-done={activeStatus.done || undefined}>
             <div className="bd-col-head"><StatusName status={activeStatus} /></div>
             <div className="bd-list">
               {/* Só o que cabe na tela: é a sombra de uma coluna em movimento. */}
@@ -260,7 +280,7 @@ function Column({ store, status, index, tasks }: { store: SpaceStore; status: St
 
   return (
     <section
-      ref={setNodeRef} className={isDragging ? 'bd-col bd-gap' : 'bd-col'} aria-label={status.name}
+      ref={setNodeRef} className={isDragging ? 'bd-col bd-gap' : 'bd-col'} aria-label={status.name} data-done={status.done || undefined}
       style={{ transform: CSS.Translate.toString(transform), transition }}
     >
       <header className="bd-col-head" {...(renaming ? {} : listeners)}>
@@ -384,9 +404,11 @@ function Card({ store, task, status }: { store: SpaceStore; task: Task; status: 
       style={{ transform: CSS.Translate.toString(transform), transition }}
       onClick={() => openTask(store, task)}
     >
-      <button ref={setActivatorNodeRef} type="button" className="bd-title" {...attributes} onKeyUp={noSpaceClick}><span>{task.title}</span></button>
+      <button ref={setActivatorNodeRef} type="button" className="bd-title" data-task={task.id} {...attributes} onKeyUp={noSpaceClick}>
+        <span>{task.title}</span>
+      </button>
       <CardInfo task={task} status={status} />
-      <CardMenu store={store} task={task} />
+      <CardMenu store={store} task={task} status={status} />
     </li>
   )
 }
@@ -429,7 +451,22 @@ const CardInfo = memo(function CardInfo({ task, status }: { task: Task; status: 
   )
 })
 
-const CardMenu = memo(function CardMenu({ store, task }: { store: SpaceStore; task: Task }) {
+/** Mover pelo menu: o foco segue o cartão até o lugar novo e o leitor de tela ouve onde ele ficou. `top` = no topo; senão, no fim. */
+function moveByMenu(store: SpaceStore, task: Task, to: Status, top = false) {
+  const others = store.data.tasks.filter((t) => t.status_id === to.id && t.id !== task.id)
+  // O menu acabou de devolver o foco ao seu botão: se ele mostra o contorno, a pessoa está no teclado e a tela rola
+  // atrás do cartão. Com mouse ou dedo ela fica onde está, para dar para seguir movendo os cartões vizinhos.
+  const keyboard = document.activeElement?.matches(':focus-visible')
+  void store.moveTask(task.id, to.id, top ? (others[0]?.id ?? null) : null)
+  requestAnimationFrame(() => {
+    document.querySelector<HTMLElement>(`[data-task="${task.id}"]`)?.focus({ preventScroll: !keyboard })
+    // Depois do foco: a mudança de foco cortaria um anúncio feito antes dela.
+    announce(`${task.title} movida para ${to.name}, posição ${top ? 1 : others.length + 1} de ${others.length + 1}`)
+  })
+}
+
+const CardMenu = memo(function CardMenu({ store, task, status }: { store: SpaceStore; task: Task; status: Status }) {
+  const { statuses, tasks } = store.data
   return (
     <span className="bd-card-menu" {...noDrag}>
       <Menu
@@ -440,10 +477,15 @@ const CardMenu = memo(function CardMenu({ store, task }: { store: SpaceStore; ta
           'separator',
           ...priorityItems(task, store),
           'separator',
-          ...store.data.statuses.filter((s) => s.id !== task.status_id).map((s) => ({
+          {
+            label: 'Mover para o topo', icon: <ArrowUpToLine size={16} />,
+            disabled: tasks.find((t) => t.status_id === status.id)?.id === task.id,
+            onSelect: () => moveByMenu(store, task, status, true),
+          },
+          ...statuses.filter((s) => s.id !== status.id).map((s) => ({
             label: `Mover para ${s.name}`,
             icon: <span className="dot" style={colorVar(s.color)} />,
-            onSelect: () => void store.moveTask(task.id, s.id, null),
+            onSelect: () => moveByMenu(store, task, s),
           })),
           'separator',
           { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemoveTask(task, store) },

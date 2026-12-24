@@ -2,14 +2,15 @@
 <html lang="pt-BR">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="dark light" />
     <script src="/theme.js"></script>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>Projetos</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- A marca aparece antes de o JavaScript carregar; o React troca pelo app (Boot, em src/App.tsx, é igual). -->
+    <div id="root"><div class="boot"><h1><span class="cursor">Projetos</span></h1></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

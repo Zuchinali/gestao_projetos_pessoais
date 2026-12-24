@@ -36,9 +36,14 @@ export const priorityItems = (task: Task, store: SpaceStore) =>
   }))
 
 export async function confirmRemoveTask(task: Task, store: SpaceStore, before?: () => void) {
+  const subs = task.subtasks.length
+  const details = []
+  if (subs) details.push(subs === 1 ? '1 subtarefa' : `${subs} subtarefas`)
+  if (task.description.trim()) details.push('a descrição')
   const ok = await confirmDialog({
     title: `Excluir "${task.title}"?`,
-    message: 'A descrição e as subtarefas também serão apagadas para sempre.',
+    message: details.length ? 'A tarefa será apagada para sempre, e com ela:' : 'A tarefa será apagada para sempre.',
+    details,
     action: 'Excluir tarefa',
   })
   if (!ok) return
@@ -99,6 +104,17 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
     void store.updateTask(task.id, { start_date: v, ...(v && task.due_date && v > task.due_date && { due_date: v }) })
   const setDue = (v: string | null) =>
     void store.updateTask(task.id, { due_date: v, ...(v && task.start_date && v < task.start_date && { start_date: v }) })
+
+  // Ao fechar, o Dialog devolve o foco a quem abriu. Mas "Concluir" ou trocar de coluna refaz o cartão no Quadro, e
+  // um clique no corpo do cartão não deixa foco nenhum: aí o foco iria para o começo da página. Vai para o cartão.
+  useLayoutEffect(() => () => {
+    // Lido antes de o painel sair da tela: no teclado a tela rola até o cartão; com mouse ou dedo ela fica onde está.
+    const keyboard = document.activeElement?.matches(':focus-visible')
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return
+      document.querySelector<HTMLElement>(`button[data-task="${task.id}"]`)?.focus({ preventScroll: !keyboard })
+    })
+  }, [task.id])
 
   return (
     <Dialog side hideTitle title={task.title} onClose={onClose}>
@@ -161,10 +177,13 @@ function Title({ store, task }: { store: SpaceStore; task: Task }) {
   const draft = useDraft(task.title, async (title) => !!(await store.updateTask(task.id, { title })), { required: true })
   const before = useRef(task.title)
   const undo = useRef(false)
+  const note = useId()
+  const empty = !draft.text.trim()
   return (
     <div>
       <GrowText
         label="Título" className="tp-title" value={draft.text} maxLength={500} enterKeyHint="done"
+        aria-invalid={empty} aria-describedby={empty ? note : undefined}
         onFocus={() => { before.current = draft.text }}
         onChange={(e) => draft.setText(oneLine(e.target.value))}
         onKeyDown={(e) => {
@@ -179,6 +198,7 @@ function Title({ store, task }: { store: SpaceStore; task: Task }) {
           void draft.flush()
         }}
       />
+      {empty && <span id={note} className="tp-unsaved" role="alert">Título vazio não é salvo: ao sair do campo, volta o anterior.</span>}
       <Unsaved state={draft.state} />
     </div>
   )

@@ -4,3 +4,4 @@ data
 .env
 *.log
 .worktrees
+test/e2e/capturas
