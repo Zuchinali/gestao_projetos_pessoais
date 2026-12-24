@@ -1,8 +1,8 @@
+import { plain } from '../shared/text.ts'
 import type { Priority, Status, Task } from '../shared/types.ts'
 import { isOverdue } from './dates.ts'
 
-/** Sem acentos nem maiúsculas. */
-export const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+export { plain }
 
 /** Filtro do Quadro e do Gantt. Dentro de etiquetas e de prioridades basta uma bater; entre os grupos, todos valem. */
 export type TaskFilter = { text: string; tags: string[]; priorities: Priority[]; overdue: boolean }

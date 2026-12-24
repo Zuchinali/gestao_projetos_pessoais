@@ -343,6 +343,30 @@ test('excluir espaço leva tudo junto', async () => {
   assert.equal((await call('PATCH', `tasks/${t.id}`, { title: 'y' })).status, 404)
 })
 
+test('lixeira, histórico e busca pelo HTTP: desfazer com a chave repetida, busca com acento no endereço', async () => {
+  const { space, task } = await newSpace()
+  const t = await task('Orçamento da reforma')
+  const { trash_id } = await ok('DELETE', `tasks/${t.id}`)
+  assert.deepEqual((await ok('GET', 'trash')).filter((i: any) => i.id === trash_id).map((i: any) => [i.kind, i.title, i.space]), [['task', 'Orçamento da reforma', 'Casa']])
+  const desfazer = () => call('POST', `trash/${trash_id}/restore`, {}, { 'idempotency-key': 'k-desfazer' })
+  const voltou = await desfazer()
+  assert.deepEqual([voltou.status, voltou.data], [200, { kind: 'task', space_id: space.id, id: t.id }])
+  assert.deepEqual((await desfazer()).data, voltou.data)
+  const denovo = await call('POST', `trash/${trash_id}/restore`, {})
+  assert.deepEqual([denovo.status, denovo.data.error], [404, 'Este item não está mais na lixeira.'])
+
+  const hits = await ok('GET', `search?q=${encodeURIComponent('orçamento REFORMA')}`)
+  assert.deepEqual(hits.filter((h: any) => h.id === t.id).map((h: any) => [h.kind, h.space, h.title]), [['task', 'Casa', 'Orçamento da reforma']])
+
+  const doc = await ok('POST', 'docs', { space_id: space.id, title: 'Notas' })
+  await ok('PATCH', `docs/${doc.id}`, { content: 'texto', rev: 1 })
+  const [versao] = await ok('GET', `docs/${doc.id}/versions`)
+  assert.deepEqual([versao.title, versao.size, versao.content], ['Notas', 0, undefined])
+  assert.equal((await ok('GET', `docs/${doc.id}/versions/${versao.id}`)).content, '')
+  const restaurado = await ok('POST', `docs/${doc.id}/versions/${versao.id}/restore`, {})
+  assert.deepEqual([restaurado.content, restaurado.rev], ['', 3])
+})
+
 test('rotas estranhas dão 404/405, não 500', async () => {
   for (const [m, p] of [['GET', 'nada'], ['GET', 'constructor'], ['GET', 'tasks/abc'], ['GET', 'tasks/1/2/3'], ['POST', 'docs/1/move'], ['DELETE', 'spaces']] as const) {
     const { status } = await call(m, p, m === 'POST' ? {} : undefined)

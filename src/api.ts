@@ -1,8 +1,13 @@
 import { useSyncExternalStore } from 'react'
+import type { Restored } from '../shared/types.ts'
 
 export class ApiError extends Error {
   status: number
   data: unknown
+  /** A gravação da fila que foi recusada: o aviso pode dizer de que item era e devolver o texto que ela levava. */
+  saved?: Saved
+  /** A recusa chegou bem depois de a gravação ser feita (sem conexão, sessão vencida): a pessoa já está em outra coisa. */
+  late?: boolean
   constructor(status: number, message: string, data: unknown) {
     super(message)
     this.status = status
@@ -128,12 +133,31 @@ const drop = (key: string) => {
 
 const isDocPatch = ({ method, path }: Saved) => method === 'PATCH' && path.startsWith('docs/')
 
+// O começo do caminho da gravação → de que item ela era: sem o título ("em uma tarefa") e com ele ("na tarefa").
+const WHERE: Record<string, [string, string]> = {
+  spaces: ['em um espaço', 'no espaço'],
+  statuses: ['em uma coluna', 'na coluna'],
+  tasks: ['em uma tarefa', 'na tarefa'],
+  docs: ['em um doc', 'no doc'],
+  bookmarks: ['em um bookmark', 'no bookmark'],
+  trash: ['na lixeira', 'na lixeira'],
+}
+/** O aviso de uma gravação recusada fora de hora: diz de que item era (com o título, se ela o levava) e o motivo. */
+export function refusedText({ path, body }: Saved, reason: string): string {
+  const [any, named] = WHERE[path.split('/')[0]!] ?? ['em um item', 'no item']
+  const given = [body?.title, body?.name].find((t) => typeof t === 'string' && t.trim()) as string | undefined
+  const title = given?.trim()
+  const where = !title || any === named ? any : `${named} "${title.length > 60 ? `${title.slice(0, 60)}…` : title}"`
+  return `A alteração ${where} não foi salva. ${reason}`.trim()
+}
+
 /** A gravação em envio e as que esperam, na ordem. */
 const queue: Queued[] = []
 let tail: Promise<unknown> = Promise.resolve()
 
 function enqueue<T>(item: Queued): Promise<T> {
   const { method, path } = item.saved
+  const since = Date.now()
   queue.push(item)
   setNet({ pending: net.pending + 1 })
   const run = tail
@@ -157,6 +181,10 @@ function enqueue<T>(item: Queued): Promise<T> {
         }
       }
       return result
+    })
+    .catch((err) => {
+      if (err instanceof ApiError) Object.assign(err, { saved: item.saved, late: Date.now() - since > 5000 })
+      throw err
     })
     .finally(() => {
       queue.shift() // uma por vez: a que termina é sempre a primeira
@@ -198,6 +226,21 @@ export function write<T>(method: Method, path: string, body?: () => Body): Promi
   const item: Queued = { key: newKey(), saved: { method, path, body: body?.() }, body }
   keep(item)
   return enqueue<T>(item)
+}
+
+/** O que o DELETE de espaço, coluna, tarefa, doc e bookmark devolve: a entrada da lixeira onde o item ficou. */
+export type Trashed = { trash_id: number }
+export const restoreTrash = (trashId: number) => write<Restored>('POST', `trash/${trashId}/restore`, () => ({}))
+/**
+ * O "Desfazer" de uma exclusão que já está na fila. Espera a exclusão responder, porque é dela que vem o trash_id, e só
+ * então manda restaurar: apertado sem conexão, as duas saem em ordem quando ela voltar. undefined = a exclusão foi
+ * recusada, e não há o que restaurar.
+ * ponytail: enquanto a exclusão não responde, o pedido de desfazer só existe nesta aba. Se ela fechar antes, o item
+ * fica na Lixeira (de onde dá para restaurar). Para sobreviver, a fila guardada teria de saber encadear gravações.
+ */
+export async function undoDelete(deleted: Promise<Trashed | undefined>): Promise<Restored | undefined> {
+  const trashed = await deleted
+  return trashed && restoreTrash(trashed.trash_id)
 }
 
 /** Reenvia o que ficou guardado da última vez. Chame uma vez, antes de qualquer leitura. */

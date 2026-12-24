@@ -226,6 +226,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .space-icon { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border: 1px solid; border-radius: var(--radius); background: var(--bg); color: var(--c); font: 700 12px/1 var(--font-mono); }
 .sidebar-foot { display: grid; gap: 2px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .sidebar-foot :is(a, button) { justify-content: flex-start; padding: 0 8px; font-size: 12px; font-weight: 400; }
+/* A lixeira aberta fica no matiz, como o espaço atual. */
+.sidebar-foot [aria-current] { color: var(--accent); font-weight: 600; }
 
 .main { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; }
 .topbar { display: flex; align-items: center; gap: 4px 18px; min-height: 52px; padding: 0 16px; border-bottom: 1px solid var(--line); }
@@ -265,8 +267,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .tasks-view { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: 100%; }
 .filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; padding: 8px 16px; border-bottom: 1px solid var(--line); }
 .filter-text { position: relative; flex: 1 1 140px; max-width: 280px; min-width: 0; }
-.filter-text svg { position: absolute; top: 50%; left: 10px; translate: 0 -50%; color: var(--ink-dim); pointer-events: none; }
-.filter-text .input { padding-left: 34px; }
+.filter-text svg, .search-field svg { position: absolute; top: 50%; left: 10px; translate: 0 -50%; color: var(--ink-dim); pointer-events: none; }
+.filter-text .input, .search-field .input { padding-left: 34px; }
 /* Com filtro ligado (ou o menu aberto) o botão fica no matiz; a contagem vem escrita ao lado. */
 .filter-on, .filter .btn[aria-expanded='true'] { border-color: var(--accent); color: var(--accent); }
 .filter-count { color: var(--ink-dim); font: 400 12px/1.4 var(--font-mono); white-space: nowrap; }
@@ -281,8 +283,47 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .keys dd { margin: 0; color: var(--ink-dim); }
 kbd { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-inset); color: var(--ink); font: 500 12px/20px var(--font-mono); white-space: nowrap; }
 
+/*
+  Busca em tudo e paleta de comandos (views/Search.tsx). A janela fica presa perto do topo: a lista cresce sem ela mudar
+  de lugar, e o teclado do celular não cobre o campo.
+*/
+.dialog:has(.search-list) { width: min(600px, calc(100vw - 24px)); margin-top: min(12vh, 96px); }
+.dialog:has(.search-list) .dialog-body { gap: 8px; padding: 12px; }
+.search-field { position: relative; }
+/* Sempre com a altura de uma linha: os resultados não pulam quando o texto chega. */
+.search-status { min-height: 18px; padding: 0 2px; color: var(--ink-dim); font: 400 12px/18px var(--font-mono); }
+/* max-content: numa lista com altura máxima, a linha "auto" pararia na altura mínima da opção e o trecho vazaria sobre a de baixo. */
+.search-list { display: grid; grid-auto-rows: max-content; gap: 2px; max-height: min(52dvh, 420px); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.search-row { display: flex; align-items: baseline; gap: 10px; min-height: var(--tap); padding: 6px 9px; border-radius: var(--radius); cursor: pointer; }
+/* A opção marcada (setas ou mouse): o foco continua no campo, então é ela que mostra onde o Enter vai dar. */
+.search-row[aria-selected='true'] { background: var(--accent-dim); }
+.search-row[aria-selected='true'] .search-title { color: var(--accent); }
+.search-kind { flex: none; width: 8ch; color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); }
+.search-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; flex: 1; min-width: 0; }
+.search-title, .search-space { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-space { max-width: 18ch; color: var(--ink-dim); font: 400 12px/1.75 var(--font-mono); }
+.search-snippet { display: -webkit-box; grid-column: 1 / -1; overflow: hidden; color: var(--ink-dim); font-size: 13px; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* Sem teclado, a dica das teclas só ocuparia lugar. */
+@media (pointer: coarse) { .search-hint { display: none; } }
+/* No celular o título cortado em uma linha não deixa distinguir os resultados: lá ele ocupa até duas. */
+@media (max-width: 640px) { .search-title { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; } }
+
+/* Lixeira (views/Trash.tsx): os dias como seções, cada item numa linha com as duas ações. */
+.trash { display: grid; align-content: start; gap: 18px; max-width: 820px; margin: 0 auto; padding: 16px; }
+/* Recebe o foco quando a última linha some: sem contorno, que daria a volta na tela inteira. */
+.trash:focus { outline: none; }
+.trash-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--tap); }
+.trash section { display: grid; gap: 8px; }
+.trash-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.trash-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); transition: border-color var(--ease); }
+/* "Restaurar o espaço primeiro" leva o foco à linha do espaço: o traço mostra qual é, mesmo vindo de um clique. */
+.trash-row:focus-within { border-color: var(--accent); }
+.trash-main { display: grid; flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.trash-meta { color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); }
+.trash-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
 /* Apertado: a resposta ao toque e ao clique, igual em todo controle. Entra na hora (um toque dura menos que a transição) e sai suave. Fica depois das regras de cada um, para valer sobre elas. */
-.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .menu-item:active:not(:disabled), .segments > :active, .icon-grid button:active, .tab:active, .space-link:active { background: var(--pressed); color: var(--accent); transition-duration: 0s; }
+.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .menu-item:active:not(:disabled), .segments > :active, .icon-grid button:active, .tab:active, .space-link:active, .search-row:active { background: var(--pressed); color: var(--accent); transition-duration: 0s; }
 .menu-item:active > svg { color: inherit; }
 .btn-danger:active:not(:disabled), .menu-item.danger:active:not(:disabled) { background: color-mix(in srgb, var(--danger) 26%, transparent); color: var(--danger); }
 /* Cartões do Quadro e dos Bookmarks: só o traço, porque verde em área grande não entra. */

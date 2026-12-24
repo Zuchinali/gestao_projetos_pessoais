@@ -9,8 +9,9 @@ import { useDraft, type DraftState } from '../draft.ts'
 import { renderMarkdown } from '../markdown.ts'
 import { mdArea } from '../md-area.ts'
 import { toggleTask } from '../md-edit.ts'
+import { putBack, seen } from '../order.ts'
 import type { SpaceStore } from '../store.ts'
-import { colorVar, confirmDialog, Dialog, IconButton, Menu, PRIORITIES, SaveState, toast } from '../ui.tsx'
+import { colorVar, Dialog, IconButton, Menu, PRIORITIES, SaveState, toast } from '../ui.tsx'
 import { taskActions } from './task-actions.tsx'
 import './TaskPanel.css'
 
@@ -37,20 +38,39 @@ export const priorityItems = (task: Task, store: SpaceStore) =>
     onSelect: () => void store.updateTask(task.id, { priority: p.value }),
   }))
 
-export async function confirmRemoveTask(task: Task, store: SpaceStore, before?: () => void) {
-  const subs = task.subtasks.length
-  const details = []
-  if (subs) details.push(subs === 1 ? '1 subtarefa' : `${subs} subtarefas`)
-  if (task.description.trim()) details.push('a descrição')
-  const ok = await confirmDialog({
-    title: `Excluir "${task.title}"?`,
-    message: details.length ? 'A tarefa será apagada para sempre, e com ela:' : 'A tarefa será apagada para sempre.',
-    details,
-    action: 'Excluir tarefa',
-  })
-  if (!ok) return
+/**
+ * Exclui sem perguntar: a store tira a tarefa da tela e mostra "Tarefa excluída · Desfazer". `before` fecha o painel.
+ * O foco estava num botão que some junto, e dali iria para o começo da página: vai para a linha vizinha (a de baixo; se
+ * não houver, a de cima) ou, sem vizinha, para o "Adicionar tarefa" da coluna. A linha é a do cartão do Quadro ou a da
+ * barra do Gantt. Tarefa sem data não tem barra: lá a linha é a de `from`, o que tinha o foco quando o painel abriu.
+ * ponytail: tarefa escondida pelo filtro, ou linha sem data do Gantt aberta com o mouse no Safari (que não foca botão
+ * no clique): não há linha para achar e o foco fica no começo da página. Se incomodar, o nome da linha do Gantt leva
+ * data-task, como o cartão.
+ */
+export function removeTask(task: Task, store: SpaceStore, before?: () => void, from?: Element | null) {
+  const row = document.querySelector(`button[data-task="${task.id}"], #gantt-${task.id}`)?.closest('li') ?? from?.closest('.gantt-row')
+  const entry = (li?: Element | null) => li?.querySelector<HTMLElement>('button:not(:disabled, [tabindex="-1"])')
+  const next = entry(row?.nextElementSibling) ?? entry(row?.previousElementSibling) ?? row?.closest('section')?.querySelector<HTMLElement>('.bd-add')
+  // Lido antes de o botão sumir: no teclado a tela rola até o foco; com mouse ou dedo ela fica onde está.
+  const keyboard = document.activeElement?.matches(':focus-visible')
   before?.()
   void store.removeTask(task.id)
+  requestAnimationFrame(() => next?.focus({ preventScroll: !keyboard }))
+}
+
+/**
+ * false depois que o componente sai da tela. O "Desfazer" de etiqueta removida e de subtarefa excluída pode ser apertado
+ * com o painel já fechado, e aí ninguém sabe mais a lista do momento. Com o painel aberto, a lista do momento vai sem
+ * `base`: o servidor grava como ela vai, com o item de volta no lugar dele. Fechado, vai a lista de antes com `base`: o
+ * servidor junta com o que tiver (nada se perde), mas põe o item no fim.
+ */
+function useAlive() {
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
+  return alive
 }
 
 /** Textarea que cresce com o texto: uma cópia invisível em CSS dá a altura, sem medir nem fazer a rolagem pular. */
@@ -100,6 +120,8 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
   const status = statuses.find((s) => s.id === task.status_id)
   const doneStatus = statuses.find((s) => s.done)
   const priority = PRIORITIES.find((p) => p.value === task.priority)!
+  // O que tinha o foco quando o painel abriu (veja removeTask).
+  const [opener] = useState(() => document.activeElement)
 
   // O servidor recusa início depois do prazo: o campo que não foi mexido acompanha, na mesma gravação.
   const setStart = (v: string | null) =>
@@ -146,7 +168,7 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
               // Levada para outro espaço, a tarefa sai desta tela: o painel fecha antes.
               ...taskActions(store, task, { onLeave: onClose }),
               'separator',
-              { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemoveTask(task, store, onClose) },
+              { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => removeTask(task, store, onClose, opener) },
             ]}
           />
           <IconButton label="Fechar" onClick={onClose}><X size={18} /></IconButton>
@@ -268,6 +290,10 @@ function Tags({ store, task }: { store: SpaceStore; task: Task }) {
   const id = useId()
   const [text, setText] = useState('')
   const { tags } = task
+  const alive = useAlive()
+  // Para o "Desfazer", que roda depois: as etiquetas do desenho mais recente.
+  const latest = useRef(tags)
+  useLayoutEffect(() => { latest.current = tags }, [tags])
   const save = (next: string[]) => void store.updateTask(task.id, { tags: next }, { tags })
   const known = [...new Set(store.data.tasks.flatMap((t) => t.tags))].sort((a, b) => a.localeCompare(b))
 
@@ -282,6 +308,26 @@ function Tags({ store, task }: { store: SpaceStore; task: Task }) {
     if (next.length > tags.length) save(next)
   }
 
+  // A ordem de referência para o "Desfazer" (veja putBack). A chave é a etiqueta sem caixa, como em same().
+  const order = useRef<string[]>([])
+  const key = (t: string) => t.toLowerCase()
+
+  function remove(tag: string) {
+    order.current = seen(order.current, tags.map(key))
+    const rest = tags.filter((t) => t !== tag)
+    save(rest)
+    toast('Etiqueta removida', 'info', {
+      action: {
+        label: 'Desfazer',
+        run: () => {
+          const now = latest.current
+          if (!alive.current) void store.updateTask(task.id, { tags }, { tags: rest })
+          else if (!now.some((t) => same(t, tag))) void store.updateTask(task.id, { tags: putBack(now, tag, order.current, key) })
+        },
+      },
+    })
+  }
+
   return (
     <>
       <label className="tp-label" htmlFor={id}>Etiquetas</label>
@@ -289,7 +335,7 @@ function Tags({ store, task }: { store: SpaceStore; task: Task }) {
         {tags.map((t) => (
           <span key={t} className="tag tp-tag">
             <span>{t}</span>
-            <button type="button" aria-label={`Remover etiqueta ${t}`} onClick={() => save(tags.filter((x) => x !== t))}><X size={13} /></button>
+            <button type="button" aria-label={`Remover etiqueta ${t}`} onClick={() => remove(t)}><X size={13} /></button>
           </span>
         ))}
         {/* O servidor aceita até 30. */}
@@ -313,7 +359,7 @@ function Tags({ store, task }: { store: SpaceStore; task: Task }) {
               } else if (e.key === 'Escape' && text) {
                 e.preventDefault()
                 setText('')
-              } else if (e.key === 'Backspace' && !e.repeat && !text && tags.length) save(tags.slice(0, -1))
+              } else if (e.key === 'Backspace' && !e.repeat && !text && tags.length) remove(tags.at(-1)!)
             }}
           />
         )}
@@ -331,12 +377,35 @@ function Subtasks({ store, task }: { store: SpaceStore; task: Task }) {
   // A lista vai inteira a cada gravação: parte sempre da mais nova, mesmo antes de a tela redesenhar.
   const latest = useRef(task.subtasks)
   useLayoutEffect(() => { latest.current = task.subtasks }, [task.subtasks])
-  function save(change: (list: Subtask[]) => Subtask[]) {
+  const alive = useAlive()
+  /** `merge: false` = sem `base`: a lista é gravada como vai (veja useAlive). */
+  function save(change: (list: Subtask[]) => Subtask[], merge = true) {
     const before = latest.current
     latest.current = change(before)
-    return store.updateTask(task.id, { subtasks: latest.current }, { subtasks: before })
+    return store.updateTask(task.id, { subtasks: latest.current }, merge ? { subtasks: before } : undefined)
   }
   const patch = (id: string, p: Partial<Subtask>) => void save((list) => list.map((s) => (s.id === id ? { ...s, ...p } : s)))
+
+  // A ordem de referência para o "Desfazer" (veja putBack).
+  const order = useRef<string[]>([])
+
+  function remove(id: string) {
+    const before = latest.current
+    const removed = before.find((s) => s.id === id)
+    if (!removed) return
+    order.current = seen(order.current, before.map((s) => s.id))
+    void save((list) => list.filter((s) => s.id !== id))
+    const rest = latest.current
+    toast('Subtarefa excluída', 'info', {
+      action: {
+        label: 'Desfazer',
+        run: () => {
+          if (!alive.current) void store.updateTask(task.id, { subtasks: before }, { subtasks: rest })
+          else if (!latest.current.some((s) => s.id === id)) void save((list) => putBack(list, removed, order.current, (s) => s.id), false)
+        },
+      },
+    })
+  }
 
   async function add() {
     const title = text.trim()
@@ -379,7 +448,7 @@ function Subtasks({ store, task }: { store: SpaceStore; task: Task }) {
                 <button type="button" className={s.done ? 'tp-sub-done' : ''} title="Editar" onClick={() => setEditing(s.id)}>{s.title}</button>
               )}
             </div>
-            <IconButton label={`Excluir subtarefa ${s.title}`} onClick={() => void save((list) => list.filter((x) => x.id !== s.id))}><X size={16} /></IconButton>
+            <IconButton label={`Excluir subtarefa ${s.title}`} onClick={() => remove(s.id)}><X size={16} /></IconButton>
           </li>
         ))}
       </ul>

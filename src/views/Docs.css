@@ -60,3 +60,21 @@
   .docs-title input { font-size: 22px; }
   .docs-title, .docs-text, .docs-preview { padding-inline: 16px; }
 }
+
+/*
+  Janela "Histórico" (views/DocHistory.tsx): a lista de versões (os itens são os do menu) e, ao escolher uma, o texto
+  dela. Mais larga que as outras janelas, porque é para ler.
+*/
+.dialog:has(.history) { width: min(720px, calc(100vw - 24px)); }
+.history { display: grid; gap: 12px; min-width: 0; }
+/* Só aparece se demorar, como o "Carregando…" do doc. */
+.history-wait { color: var(--ink-dim); animation: docs-late var(--ease) 0.5s backwards; }
+.history-offline { padding: 8px 10px; border: 1px dashed var(--line-strong); border-radius: var(--radius); color: var(--ink-dim); }
+/* Dois seletores na linha da lista: ela é também .menu-item, de styles.css, e precisa valer sobre ele. */
+.menu-item.history-row, .history-meta { display: flex; flex-wrap: wrap; gap: 0 14px; font: 400 13px/1.5 var(--font-mono); letter-spacing: 0; }
+/* A data é o nome da versão; tamanho e título antigo vêm mais apagados. */
+.history-row > span, .history-meta > span { min-width: 0; color: var(--ink-dim); overflow-wrap: anywhere; }
+.history-title { flex-basis: 100%; }
+.history-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.history-text { max-height: min(60dvh, 560px); padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); overflow-y: auto; font-size: 15px; }
+.history-text:focus-visible { outline-offset: -2px; }

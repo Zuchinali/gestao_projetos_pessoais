@@ -10,7 +10,7 @@ import { seed } from '../../scripts/semear.ts'
 import { createApi } from '../../server/api.ts'
 import { createApp } from '../../server/app.ts'
 import { openDb } from '../../server/db.ts'
-import type { Space, SpaceData } from '../../shared/types.ts'
+import type { Doc, Space, SpaceData } from '../../shared/types.ts'
 
 const sair = (msg: string): never => {
   console.error(msg)
@@ -25,10 +25,26 @@ const senha = randomBytes(12).toString('hex')
 const db = openDb(':memory:')
 seed(db, { tarefas: 120 })
 // O primeiro espaço é o grande. A tarefa do painel é a primeira dele com descrição e subtarefas.
-const ler = <T>(caminho: string) => createApi(db)('GET', caminho, new URLSearchParams(), {}) as T
-const espaco = ler<Space[]>('spaces')[0]!
-const { tasks } = ler<SpaceData>(`spaces/${espaco.id}`)
+const pedir = <T>(metodo: string, caminho: string, corpo: Record<string, unknown> = {}) => createApi(db)(metodo, caminho, new URLSearchParams(), corpo) as T
+const ler = <T>(caminho: string) => pedir<T>('GET', caminho)
+const espacos = ler<Space[]>('spaces')
+const espaco = espacos[0]!
+const { tasks, docs, bookmarks } = ler<SpaceData>(`spaces/${espaco.id}`)
 const tarefa = tasks.find((t) => t.description && t.subtasks.length) ?? tasks[0]!
+
+// Histórico: a primeira gravação de um doc guarda o texto de antes, e a que encolhe muito também. São duas versões; no
+// fim o doc volta ao texto original.
+const doc = docs.map((d) => ler<Doc>(`docs/${d.id}`)).find((d) => d.content.length > 1500)!
+let rev = doc.rev
+for (const content of [doc.content.slice(0, doc.content.length / 2), 'Resumo.', doc.content]) {
+  rev = pedir<Doc>('PATCH', `docs/${doc.id}`, { content, rev }).rev
+}
+// Lixeira: uma tarefa (excluída "ontem", para sair em outro grupo), um doc, um bookmark e um espaço inteiro.
+const { trash_id } = pedir<{ trash_id: number }>('DELETE', `tasks/${tasks.findLast((t) => t !== tarefa)!.id}`)
+db.prepare('UPDATE trash SET deleted_at = ? WHERE id = ?').run(new Date(Date.now() - 864e5).toISOString(), trash_id)
+pedir('DELETE', `docs/${docs.find((d) => d.id !== doc.id)!.id}`)
+pedir('DELETE', `bookmarks/${bookmarks[0]!.id}`)
+pedir('DELETE', `spaces/${espacos.at(-1)!.id}`)
 
 const browser =
   (await chromium.launch({ channel: 'msedge' }).catch(() => null)) ??
@@ -71,6 +87,17 @@ try {
         await page.getByRole('dialog', { name: janela, exact: true }).waitFor({ state: 'detached' })
       }
 
+      // Busca (Ctrl+K, em qualquer largura): vazia lista os espaços e as ações; com texto, soma o que o servidor achar.
+      const busca = page.getByRole('dialog', { name: 'Buscar', exact: true })
+      await page.keyboard.press('Control+k')
+      await busca.getByRole('option').first().waitFor()
+      await foto('paleta')
+      await busca.getByRole('combobox').fill('reuniao')
+      await busca.getByText(/\d+ resultados?/).waitFor()
+      await foto('busca')
+      await page.keyboard.press('Escape')
+      await busca.waitFor({ state: 'detached' })
+
       // Filtro ligado dos dois jeitos: texto sem acento no campo e uma etiqueta pelo menu. Nos dados semeados sobram 2 cartões.
       const filtro = page.getByRole('search', { name: 'Filtrar tarefas' })
       await filtro.getByRole('searchbox').fill('reuniao')
@@ -100,6 +127,20 @@ try {
       await page.getByLabel('Texto do doc em Markdown').waitFor()
       await foto('docs')
 
+      // Histórico do doc que ganhou versões: a lista e, escolhida a mais antiga, o texto dela.
+      await page.goto(`${base}/#/e/${espaco.id}/docs/${doc.id}`)
+      await page.getByRole('article', { name: doc.title }).getByRole('button', { name: 'Opções do doc' }).click()
+      await page.getByRole('menuitem', { name: 'Histórico' }).click()
+      const historico = page.getByRole('dialog', { name: 'Histórico' })
+      const versoes = historico.getByRole('list', { name: 'Versões' }).getByRole('button')
+      await versoes.first().waitFor()
+      await foto('historico')
+      await versoes.last().click()
+      await historico.getByRole('region', { name: 'Texto desta versão' }).waitFor()
+      await foto('historico-versao')
+      await page.keyboard.press('Escape')
+      await historico.waitFor({ state: 'detached' })
+
       // A gaveta de espaços só existe até 760px; acima disso a barra lateral é fixa e já sai nas outras capturas.
       if (largura <= 760) {
         await aba('Quadro')
@@ -107,6 +148,11 @@ try {
         await page.locator('.main[inert]').waitFor({ state: 'attached' })
         await foto('gaveta')
       }
+
+      // Lixeira com itens. Trocar de rota fecha a gaveta do celular.
+      await page.goto(`${base}/#/lixeira`)
+      await page.locator('.main:not([inert]) .trash-row').first().waitFor()
+      await foto('lixeira')
       await context.close()
     }
   }

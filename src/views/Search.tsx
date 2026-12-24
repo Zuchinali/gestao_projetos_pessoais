@@ -1,0 +1,134 @@
+import { Search as SearchIcon } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { plain } from '../../shared/text.ts'
+import type { SearchHit } from '../../shared/types.ts'
+import { read, useNet } from '../api.ts'
+import { go, itemRoute } from '../router.ts'
+import { Dialog, toast } from '../ui.tsx'
+
+/** O que a paleta lista sem perguntar ao servidor: um espaço ou uma ação. `kind` é a palavra escrita antes do nome. */
+export type Command = { kind: 'espaço' | 'ação'; label: string; run: () => void }
+
+const KIND: Record<SearchHit['kind'], string> = { task: 'tarefa', doc: 'doc', bookmark: 'bookmark' }
+type Row = { kind: string; title: string; space?: string; snippet?: string; run: () => void }
+
+/**
+ * Busca em tudo e paleta de comandos (Ctrl+K e a lupa do topo). O campo é um combobox: o foco nunca sai dele, as setas
+ * mudam a opção marcada (aria-activedescendant) e Enter a abre. Com o campo vazio aparecem os `commands`; digitar os
+ * filtra (sem acento nem caixa) e, com 2 letras ou mais, soma o que o servidor achar em tarefas, docs e bookmarks.
+ */
+export function SearchPalette({ commands, onClose }: { commands: Command[]; onClose: () => void }) {
+  const [text, setText] = useState('')
+  /** A última resposta do servidor, com a pergunta que ela responde. */
+  const [found, setFound] = useState<{ q: string; hits: SearchHit[] } | null>(null)
+  const [active, setActive] = useState(0)
+  const { offline } = useNet()
+  const id = useId()
+  const list = useRef<HTMLUListElement>(null)
+  const q = text.trim()
+  const asking = q.length >= 2
+
+  // Espera a digitação parar e descarta a resposta de uma pergunta que já mudou. Sem conexão não pergunta: read()
+  // insistiria para sempre a cada letra. Quando a conexão volta, `offline` muda e a pergunta atual é feita.
+  useEffect(() => {
+    if (!asking || offline) return
+    let live = true
+    const timer = setTimeout(() => {
+      read<SearchHit[]>(`search?q=${encodeURIComponent(q)}`).then(
+        (hits) => { if (live) setFound({ q, hits }) },
+        (err: Error) => { if (live) toast(err.message, 'error') },
+      )
+    }, 200)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [q, asking, offline])
+
+  const words = plain(q).split(/\s+/).filter(Boolean)
+  // Enquanto a resposta nova não chega, ficam os resultados da pergunta anterior: a lista não pisca a cada letra.
+  const hits = asking && !offline && found ? found.hits : []
+  const matching = commands.filter((c) => {
+    const label = plain(c.label)
+    return words.every((w) => label.includes(w))
+  })
+  const rows: Row[] = [
+    ...matching.map((c) => ({ kind: c.kind, title: c.label, run: c.run })),
+    ...hits.map((h) => ({
+      kind: KIND[h.kind], title: h.title.trim() || 'Sem título', space: h.space, snippet: h.snippet,
+      run: () => go(itemRoute(h.kind, h.space_id, h.id)),
+    })),
+  ]
+  const at = Math.min(active, rows.length - 1)
+  const status = !asking
+    ? ''
+    : offline
+      ? 'Sem conexão: a busca precisa do servidor.'
+      : found?.q !== q
+        ? 'Buscando…'
+        : hits.length === 0
+          ? `Nada encontrado para "${q}".`
+          : hits.length === 1
+            ? '1 resultado'
+            : `${hits.length} resultados${hits.length >= 50 ? ' (os 50 primeiros)' : ''}`
+
+  useEffect(() => {
+    list.current?.children[at]?.scrollIntoView({ block: 'nearest' })
+  }, [at])
+
+  const choose = (row: Row) => {
+    onClose()
+    row.run()
+  }
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (rows.length) setActive((at + (e.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length)
+    } else if (e.key === 'Enter') {
+      // Com a resposta nova a caminho, os resultados na tela são os da pergunta anterior: Enter não abre um deles (quem
+      // digita e confirma em seguida abriria o que não casa com o texto). Os comandos já estão filtrados pelo texto novo.
+      if (rows[at] && (at < matching.length || found?.q === q)) choose(rows[at])
+    } else if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) onClose() // o mesmo atalho que abriu
+    else return
+    e.preventDefault()
+  }
+
+  return (
+    <Dialog title="Buscar" onClose={onClose} hideTitle>
+      <div className="search-field">
+        <SearchIcon size={16} aria-hidden />
+        <input
+          className="input" data-autofocus value={text} maxLength={200} placeholder="Buscar, ir para um espaço ou rodar uma ação"
+          role="combobox" aria-label="Buscar em tudo" aria-autocomplete="list" aria-expanded={rows.length > 0}
+          aria-controls={id} aria-activedescendant={rows.length ? `${id}-${at}` : undefined}
+          autoComplete="off" autoCapitalize="off" spellCheck={false} enterKeyHint="go"
+          onChange={(e) => {
+            setText(e.target.value)
+            setActive(0)
+          }}
+          onKeyDown={onKeyDown}
+        />
+      </div>
+      {/* Sempre na página, para o leitor de tela ouvir quando a busca termina. */}
+      <p className="search-status" role="status">{status}</p>
+      <ul ref={list} id={id} className="search-list" role="listbox" aria-label="Resultados">
+        {rows.map((r, i) => (
+          <li
+            key={i} id={`${id}-${i}`} className="search-row" role="option" aria-selected={i === at}
+            onClick={() => choose(r)}
+            // Só quando o mouse anda: a lista que rola debaixo dele parado não troca a opção marcada.
+            onMouseMove={() => { if (i !== at) setActive(i) }}
+          >
+            <span className="search-kind">{r.kind}</span>
+            <span className="search-main">
+              <span className="search-title">{r.title}</span>
+              {r.space && <span className="search-space">{r.space}</span>}
+              {r.snippet && <span className="search-snippet">{r.snippet}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="field-hint search-hint">As setas escolhem, Enter abre, Esc fecha.</p>
+    </Dialog>
+  )
+}

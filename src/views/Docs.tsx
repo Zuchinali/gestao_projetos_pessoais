@@ -1,6 +1,6 @@
 import {
-  ArrowLeft, Bold, Code, Columns2, Copy, Download, Eye, FileText, FileUp, FileX, Heading, Italic, Link, List, ListTodo,
-  MoreHorizontal, Pencil, Plus, TextQuote, Trash2,
+  ArrowLeft, Bold, Code, Columns2, Copy, Download, Eye, FileText, FileUp, FileX, Heading, History as HistoryIcon, Italic, Link, List,
+  ListTodo, MoreHorizontal, Pencil, Plus, TextQuote, Trash2,
 } from 'lucide-react'
 import {
   useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
@@ -8,6 +8,7 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import type { Doc, DocMeta } from '../../shared/types.ts'
+import { write } from '../api.ts'
 import { formatDue, today } from '../dates.ts'
 import { useDraft } from '../draft.ts'
 import { plain } from '../filter.ts'
@@ -17,6 +18,7 @@ import { fileName, toggleCode, toggleLines, toggleTask } from '../md-edit.ts'
 import { go, href } from '../router.ts'
 import { copyTitle, type SpaceStore } from '../store.ts'
 import { confirmDialog, copyText, EmptyState, IconButton, Menu, recall, remember, toast } from '../ui.tsx'
+import { DocHistory } from './DocHistory.tsx'
 import './Docs.css'
 
 const MAX_CONTENT = 2_000_000
@@ -55,7 +57,6 @@ function formatWhen(iso: string): string {
 export function Docs({ store, docId }: { store: SpaceStore; docId: number | null }) {
   const { spaceId, createDoc, data: { docs } } = store
   const wide = useMedia('(min-width: 761px)')
-  const [newId, setNewId] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   // Por título: ordenada por alteração, a lista pularia a cada gravação automática.
@@ -82,7 +83,6 @@ export function Docs({ store, docId }: { store: SpaceStore; docId: number | null
     const doc = await createDoc({ title: 'Sem título' })
     setBusy(false)
     if (!doc) return
-    setNewId(doc.id)
     go({ spaceId, tab: 'docs', itemId: doc.id })
   }
 
@@ -170,20 +170,24 @@ export function Docs({ store, docId }: { store: SpaceStore; docId: number | null
           )}
         </nav>
       )}
-      {docId !== null && <DocPane key={docId} store={store} id={docId} isNew={docId === newId} wide={wide} />}
+      {docId !== null && <DocPane key={docId} store={store} id={docId} wide={wide} />}
     </div>
   )
 }
 
-function DocPane({ store, id, isNew, wide }: { store: SpaceStore; id: number; isNew: boolean; wide: boolean }) {
+function DocPane({ store, id, wide }: { store: SpaceStore; id: number; wide: boolean }) {
   // undefined = carregando; null = não abriu
   const [doc, setDoc] = useState<Doc | null>()
   const [attempt, setAttempt] = useState(0)
   const { spaceId } = store
   const loadDoc = useRef(store.loadDoc)
+  const listed = store.data.docs.some((d) => d.id === id)
   useEffect(() => {
     let stale = false
-    void loadDoc.current(id).then((d) => {
+    void loadDoc.current(id).then(async (d) => {
+      // O doc existe e a lista desta tela não o tem: foi criado em outro aparelho (e aberto pela busca, que pergunta ao
+      // servidor). A lista é relida antes de o editor abrir; sem ela, ele daria o doc por excluído e não gravaria.
+      if (d && !listed) await store.reload()
       if (!stale) setDoc(d?.space_id === spaceId ? d : null)
     })
     return () => {
@@ -191,9 +195,10 @@ function DocPane({ store, id, isNew, wide }: { store: SpaceStore; id: number; is
     }
   }, [id, spaceId, attempt])
 
-  if (doc) return <Editor store={store} doc={doc} isNew={isNew && doc.rev === 1} wide={wide} />
+  // Recém-criado e ainda intocado, venha do botão "Novo doc" ou da paleta: abre em Editar, com o título selecionado.
+  // Qualquer edição sobe o rev; o doc importado traz o nome do arquivo.
+  if (doc) return <Editor store={store} doc={doc} isNew={doc.rev === 1 && !doc.content && doc.title === 'Sem título'} wide={wide} />
   if (doc === undefined) return <p className="docs-loading" role="status">Carregando…</p>
-  const listed = store.data.docs.some((d) => d.id === id)
   return (
     <EmptyState icon={<FileX size={24} />} title={listed ? 'Não deu para abrir este doc' : 'Este doc não existe mais'}>
       <div className="docs-empty-actions">
@@ -365,19 +370,49 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
-  async function remove() {
-    const ok = await confirmDialog({
-      title: `Excluir "${title.text.trim() || 'Sem título'}"?`,
-      message: 'O doc será apagado para sempre.',
-      action: 'Excluir doc',
-    })
-    if (!ok) return
-    // Grava antes de excluir: se a exclusão falhar, o doc volta com tudo.
+  /** Sem confirmação: o doc vai para a lixeira, e a store mostra "Doc excluído · Desfazer". */
+  function remove() {
+    // Grava antes de excluir: é o texto gravado que vai para a lixeira, e é ele que o "Desfazer" traz de volta.
     flushAll()
     discard.current = true
     // A lista precisa já estar sem este doc quando a rota mudar, senão ele seria reaberto como o mais recente.
     flushSync(() => void store.removeDoc(id))
+    // Sai do doc que não existe mais: no celular fica a lista; na tela larga, Docs abre o mais recente dos que sobraram.
     go({ spaceId, tab: 'docs' }, { replace: true })
+  }
+
+  const [history, setHistory] = useState(false)
+  function openHistory() {
+    // O que está na tela é gravado antes: só o que o servidor já tem fica guardado quando uma versão é restaurada.
+    flushAll()
+    setHistory(true)
+  }
+  /** Troca o doc pela versão escolhida (a atual vai para o histórico, no servidor). false = não restaurou; o aviso já apareceu. */
+  async function restoreVersion(versionId: number): Promise<boolean> {
+    if (!latest.current.clean || conflictRef.current || latest.current.gone) {
+      toast('Ainda há texto não salvo neste doc. Feche o histórico, espere aparecer "Salvo" e tente de novo.', 'error')
+      return false
+    }
+    let restored: Doc
+    try {
+      restored = await write<Doc>('POST', `docs/${id}/versions/${versionId}/restore`, () => ({}))
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Não deu para restaurar.', 'error')
+      return false
+    }
+    if (!alive.current) return true
+    if (latest.current.clean && !conflictRef.current) {
+      // A tela passa a editar a versão que o servidor devolveu, com o rev dela: a próxima gravação não vira conflito.
+      store.keepMine(restored)
+      title.reset(restored.title)
+      content.reset(restored.content)
+      toast('Versão restaurada.')
+    } else {
+      // A resposta demorou (conexão caiu no meio), a janela foi fechada e você voltou a digitar: quem decide é você.
+      setConflict(restored)
+    }
+    void store.reload() // a lista ainda mostra o título e a data de antes
+    return true
   }
 
   const canSplit = useMedia('(min-width: 1100px)')
@@ -443,6 +478,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
           label="Opções do doc"
           trigger={<MoreHorizontal size={18} />}
           items={[
+            { label: 'Histórico', icon: <HistoryIcon size={16} />, disabled: gone, onSelect: openHistory },
             { label: 'Baixar .md', icon: <Download size={16} />, onSelect: download },
             'separator',
             { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, disabled: gone, onSelect: remove },
@@ -512,6 +548,9 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
           </div>
         )}
       </div>
+      {history && (
+        <DocHistory docId={id} title={title.text.trim()} onRestore={restoreVersion} onClose={() => setHistory(false)} />
+      )}
     </article>
   )
 }

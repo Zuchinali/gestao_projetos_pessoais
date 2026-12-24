@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createApi } from '../server/api.ts'
 import { openDb } from '../server/db.ts'
-import { moveBefore } from '../src/order.ts'
+import { moveBefore, putBack, seen } from '../src/order.ts'
 
 test('200 arrastes ao acaso: a tela e o servidor terminam com a mesma ordem', () => {
   const api = createApi(openDb(':memory:'))
@@ -30,4 +30,29 @@ test('200 arrastes ao acaso: a tela e o servidor terminam com a mesma ordem', ()
     const servidor: Cartao[] = chamar('GET', `spaces/${espaco.id}`).tasks
     for (const c of colunas) assert.deepEqual(naColuna(tela, c), naColuna(servidor, c), `arraste ${i}: tarefa ${id} para antes de ${antes}`)
   }
+})
+
+test('desfazer várias exclusões, em qualquer ordem, devolve a lista como era', () => {
+  const mesma = (x: string) => x
+  /** Exclui `fora` um a um (como a tela: a ordem de referência cresce a cada exclusão) e desfaz na ordem de `volta`. */
+  function vaiEVolta(lista: string[], fora: string[], volta: string[], criadas: string[] = []) {
+    let ordem: string[] = []
+    let atual = lista
+    for (const x of fora) {
+      ordem = seen(ordem, atual)
+      atual = atual.filter((y) => y !== x)
+    }
+    atual = [...atual, ...criadas]
+    for (const x of volta) atual = putBack(atual, x, ordem, mesma)
+    return atual.join('')
+  }
+  // Com o índice da hora da exclusão, o primeiro caso dava BAC.
+  assert.equal(vaiEVolta([...'ABC'], ['A', 'B'], ['A', 'B']), 'ABC')
+  assert.equal(vaiEVolta([...'ABC'], ['A', 'B'], ['B', 'A']), 'ABC')
+  assert.equal(vaiEVolta([...'ABC'], ['C', 'B'], ['C', 'B']), 'ABC')
+  assert.equal(vaiEVolta([...'ABCD'], ['C', 'B'], ['C', 'B']), 'ABCD')
+  assert.equal(vaiEVolta([...'ABCD'], ['B', 'D', 'A'], ['D', 'A', 'B']), 'ABCD')
+  // O que foi criado depois das exclusões continua no fim.
+  assert.equal(vaiEVolta([...'ABC'], ['B'], ['B'], ['X']), 'ABCX')
+  assert.equal(vaiEVolta([...'ABC'], ['A', 'C'], ['C'], ['X']), 'BCX')
 })

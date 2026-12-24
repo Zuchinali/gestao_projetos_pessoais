@@ -17,9 +17,9 @@ import { useNet } from '../api.ts'
 import { formatDate, formatDue, isOverdue } from '../dates.ts'
 import { go } from '../router.ts'
 import { moveBefore, type LocalTask, type SpaceStore, type TaskViewProps } from '../store.ts'
-import { announce, ColorPicker, colorVar, confirmDialog, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES, toast } from '../ui.tsx'
+import { announce, ColorPicker, colorVar, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES, toast } from '../ui.tsx'
 import { taskActions } from './task-actions.tsx'
-import { confirmRemoveTask, GrowText, InlineInput, isEnter, leftWindow, PriorityFlag, priorityItems } from './TaskPanel.tsx'
+import { GrowText, InlineInput, isEnter, leftWindow, PriorityFlag, priorityItems, removeTask } from './TaskPanel.tsx'
 import './Board.css'
 
 // No dnd-kit, cartões usam o id numérico da tarefa; colunas usam "c<id>", para os dois nunca se confundirem.
@@ -332,11 +332,19 @@ function Column({ store, status, index, tasks, filtering, keep, onTag }: {
     if (!(await saving)) setDraft((d) => (d?.trim() ? `${title} ${d}` : title))
   }
 
-  async function remove() {
-    if (total) return setRemoving(true)
-    const ok = await confirmDialog({ title: `Excluir "${status.name}"?`, message: 'A coluna está vazia. Nenhuma tarefa será apagada.', action: 'Excluir coluna' })
-    if (ok) void store.removeStatus(status.id, null)
+  /**
+   * A store mostra "Coluna excluída", com "Desfazer" se ela estava vazia. O foco estava no menu da coluna, ou na
+   * janela que acabou de fechar, e iria para o começo da página: vai para o nome da coluna vizinha.
+   */
+  function removeTo(moveTo: number | null) {
+    const column = list.current!.closest('section')!
+    const name = (el: Element | null) => el?.querySelector<HTMLElement>('h2 button')
+    const near = name(column.nextElementSibling) ?? name(column.previousElementSibling)
+    void store.removeStatus(status.id, moveTo)
+    requestAnimationFrame(() => near?.focus())
   }
+  // Coluna vazia sai sem pergunta. Com tarefas, a janela pergunta para onde elas vão.
+  const remove = () => (total ? setRemoving(true) : removeTo(null))
 
   return (
     <section
@@ -381,7 +389,7 @@ function Column({ store, status, index, tasks, filtering, keep, onTag }: {
               { label: 'Mover para a esquerda', icon: <ArrowLeft size={16} />, disabled: index === 0, onSelect: () => void store.moveStatus(status.id, statuses[index - 1]!.id) },
               { label: 'Mover para a direita', icon: <ArrowRight size={16} />, disabled: index === statuses.length - 1, onSelect: () => void store.moveStatus(status.id, statuses[index + 2]?.id ?? null) },
               'separator',
-              { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, disabled: statuses.length === 1, onSelect: () => void remove() },
+              { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, disabled: statuses.length === 1, onSelect: remove },
             ]}
           />
         </span>
@@ -427,13 +435,13 @@ function Column({ store, status, index, tasks, filtering, keep, onTag }: {
           }}
         />
       )}
-      {removing && <RemoveColumn store={store} status={status} index={index} count={total} onClose={() => setRemoving(false)} />}
+      {removing && <RemoveColumn store={store} status={status} index={index} count={total} onClose={() => setRemoving(false)} onRemove={removeTo} />}
     </section>
   )
 }
 
-function RemoveColumn({ store, status, index, count, onClose }: {
-  store: SpaceStore; status: Status; index: number; count: number; onClose: () => void
+function RemoveColumn({ store, status, index, count, onClose, onRemove }: {
+  store: SpaceStore; status: Status; index: number; count: number; onClose: () => void; onRemove: (moveTo: number) => void
 }) {
   const { statuses } = store.data
   const others = statuses.filter((s) => s.id !== status.id)
@@ -451,7 +459,7 @@ function RemoveColumn({ store, status, index, count, onClose }: {
           type="button" className="btn btn-danger" disabled={!target}
           onClick={() => {
             onClose()
-            void store.removeStatus(status.id, target!)
+            onRemove(target!)
           }}
         >
           Mover e excluir
@@ -586,7 +594,7 @@ const CardMenu = memo(function CardMenu({ store, task, status }: { store: SpaceS
           'separator',
           ...taskActions(store, task),
           'separator',
-          { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemoveTask(task, store) },
+          { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => removeTask(task, store) },
         ]}
       />
     </span>

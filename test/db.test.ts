@@ -100,6 +100,37 @@ test('migração da data de conclusão preenche quem já estava em coluna conclu
   ])
 })
 
+test('migração da lixeira e do histórico sobre banco v3 com dados: nada muda e as tabelas novas nascem vazias', (t) => {
+  const { abrir, cru, copias } = temp(t)
+  const v3 = abrir(MIGRATIONS.slice(0, 3))
+  semear(v3)
+  v3.exec(`
+    INSERT INTO statuses (space_id, name, color, done) VALUES (1, 'Concluído', '#888888', 1);
+    INSERT INTO tasks (space_id, status_id, title, tags, done_at) VALUES (1, 2, 'Pagar a conta', '["casa"]', '2025-03-04T05:06:07.000Z');
+    INSERT INTO writes (key, response) VALUES ('k', 'null');
+  `)
+  const tudo = (db: DatabaseSync) =>
+    [...TABELAS, 'writes'].map((tabela) => db.prepare(`SELECT * FROM ${tabela} ORDER BY id`).all().map((r) => ({ ...r })))
+  const antes = tudo(v3)
+  v3.close()
+
+  const db = abrir(MIGRATIONS.slice(0, 4))
+  assert.equal(pragma(db, 'user_version'), 4)
+  assert.deepEqual(tudo(db), antes)
+  assert.deepEqual(db.prepare('SELECT * FROM trash').all(), [])
+  assert.deepEqual(db.prepare('SELECT * FROM doc_versions').all(), [])
+  // Sem chave estrangeira: a lixeira aponta para espaço que já não existe, e versão de doc excluído não é apagada em cascata.
+  db.exec(`
+    INSERT INTO trash (kind, space_id, title, payload) VALUES ('space', 99, 'Sumiu', '{}');
+    INSERT INTO doc_versions (doc_id, title, content, saved_at) VALUES (1, 'Notas', 'antes', '2026-01-01T00:00:00.000Z');
+    DELETE FROM docs;
+  `)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM doc_versions').get()!.n, 1)
+  assert.throws(() => db.exec("INSERT INTO trash (kind, space_id, title, payload) VALUES ('outro', 1, 't', '{}')"), /CHECK/)
+  assert.deepEqual(copias().map(versao), [4])
+  assert.deepEqual(tudo(cru(copias()[0])).slice(0, -1), antes.slice(0, -1), 'a cópia de antes tem os mesmos dados')
+})
+
 test('falha na segunda de duas migrações pendentes não deixa o banco numa versão intermediária', (t) => {
   const { abrir } = temp(t)
   const antes = abrir()

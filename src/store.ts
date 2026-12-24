@@ -1,21 +1,45 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Bookmark, Doc, DocMeta, Space, SpaceData, Status, Task } from '../shared/types.ts'
-import { ApiError, pendingWrites, read, resumeWrites, write, writesIdle } from './api.ts'
+import type { Bookmark, Doc, DocMeta, Space, SpaceData, Status, Task, TrashItem } from '../shared/types.ts'
+import {
+  ApiError, getNet, pendingWrites, read, refusedText, restoreTrash, resumeWrites, undoDelete, write, writesIdle, type Saved, type Trashed,
+} from './api.ts'
 import { moveBefore } from './order.ts'
-import { toast } from './ui.tsx'
+import { copyText, toast } from './ui.tsx'
 
 /** O texto de um doc que não pôde entrar no original vira uma cópia, em vez de se perder. */
 export const copyTitle = (title: string) => `${title.trim().slice(0, 280) || 'Sem título'} (minha versão)`
 
-resumeWrites(({ path, body }, err) => {
-  const theirs = err instanceof ApiError && err.status === 409 ? (err.data as Doc) : null
+/**
+ * O aviso de uma gravação que o servidor recusou. Na hora, basta o motivo: a pessoa acabou de fazer a alteração. Fora de
+ * hora (retomada de outra sessão, ou recusada bem depois de feita, sem conexão) diz também de que item era. Se a
+ * gravação levava um texto (descrição da tarefa, doc), o aviso, que fica até ser dispensado, deixa copiá-lo; se a cópia
+ * falhar, ele volta.
+ */
+function refused(err: unknown, resumed?: Saved): undefined {
+  const reason = err instanceof Error ? err.message : 'Não deu para salvar.'
+  const saved = resumed ?? (err instanceof ApiError ? err.saved : undefined)
+  const explain = saved && (resumed || (err as ApiError).late)
+  const text = [saved?.body?.content, saved?.body?.description].find((t) => typeof t === 'string' && t.trim()) as string | undefined
+  const warn = () =>
+    toast(explain ? refusedText(saved, reason) : reason, 'error', {
+      action: text ? { label: 'Copiar o texto', run: async () => void ((await copyText(text)) || warn()) } : undefined,
+    })
+  warn()
+  return undefined
+}
+
+resumeWrites((saved, err) => {
+  const { method, path, body } = saved
+  const status = err instanceof ApiError ? err.status : 0
+  const theirs = status === 409 ? ((err as ApiError).data as Doc | undefined) : undefined
   if (path.startsWith('docs/') && theirs && typeof body?.content === 'string' && body.content !== theirs.content) {
     const title = copyTitle(theirs.title)
     write('POST', 'docs', () => ({ space_id: theirs.space_id, title, content: body.content })).then(
       () => toast(`O doc original mudou em outro aparelho. Seu texto ficou em "${title}".`),
       () => toast(`Não deu para guardar o seu texto de "${theirs.title}".`, 'error'),
     )
-  } else toast('Uma alteração feita sem conexão não pôde ser salva, porque o item mudou ou foi excluído.', 'error')
+    // Excluir o que já não existe deu no que a pessoa queria: não há o que avisar.
+  } else if (!(method === 'DELETE' && status === 404)) refused(err, saved)
 })
 
 type New<T, Optional extends keyof T = never> = Omit<T, 'id' | 'space_id' | 'position' | 'created_at' | 'done_at' | Optional> &
@@ -47,10 +71,28 @@ const unborn = Promise.resolve(undefined)
 const stamp = (done: boolean | undefined, had: string | null | undefined) => (done ? (had ?? new Date().toISOString()) : null)
 const isDone = (d: Data, statusId: number) => d.statuses.find((s) => s.id === statusId)?.done
 
-const refused = (err: unknown) => {
-  toast(err instanceof Error ? err.message : 'Não deu para salvar.', 'error')
-  return undefined
+/** O `reload` de cada useResource montado (lista de espaços, espaço aberto, Lixeira). */
+const reloads = new Set<() => unknown>()
+
+/**
+ * O aviso "<label> · Desfazer" de uma exclusão que já está na fila (`deleted` = o que mutate devolveu; veja undoDelete
+ * em api.ts). Depois de o item voltar, todas as telas montadas releem: o aviso pode ser apertado com outra tela aberta
+ * (a Lixeira, ou o mesmo espaço depois de sair e voltar), e não só a que excluiu.
+ */
+function undoable(label: string, deleted: Promise<Trashed | undefined>) {
+  toast(label, 'info', {
+    action: {
+      label: 'Desfazer',
+      run: async () => {
+        // O pedido de desfazer só existe nesta aba (veja undoDelete): o aviso não promete mais do que isso.
+        if (getNet().offline) toast('Sem conexão: o item volta quando ela voltar. Se o app fechar antes, ele fica na Lixeira.')
+        if (await undoDelete(deleted).catch(refused)) for (const reload of reloads) void reload()
+      },
+    },
+  })
+  return deleted
 }
+
 /** Cria num espaço que não está na tela (janela "Nova tarefa"): não há cartão para aparecer. undefined = recusado. */
 export const createTaskIn = (spaceId: number, body: NewTask) =>
   write<Task>('POST', 'tasks', () => ({ space_id: spaceId, ...body })).catch(refused)
@@ -89,12 +131,14 @@ function useResource<T>(path: string) {
 
   useEffect(() => {
     void reload()
+    reloads.add(reload)
     const onFocus = () => {
       if (document.visibilityState === 'visible' && Date.now() - loadedAt.current > 5000) void reload()
     }
     addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onFocus)
     return () => {
+      reloads.delete(reload)
       removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onFocus)
     }
@@ -110,9 +154,8 @@ function useResource<T>(path: string) {
         if (commit) setData((d) => d && commit(d, result))
         return result
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Não deu para salvar.', 'error')
         void reload()
-        return undefined
+        return refused(err)
       }
     },
     [reload],
@@ -141,7 +184,27 @@ export function useSpaces() {
         mutate((d) => patchById(d, id, patch), () => write('PATCH', `spaces/${id}`, () => patch)),
       move: (id: number, beforeId: number | null) =>
         mutate((d) => moveBefore(d, id, beforeId), () => write('POST', `spaces/${id}/move`, () => ({ before_id: beforeId }))),
-      remove: (id: number) => mutate((d) => without(d, id), () => write('DELETE', `spaces/${id}`)),
+      /** Some da lista na hora e mostra "Espaço excluído · Desfazer". A confirmação é de quem chama. */
+      remove: (id: number) =>
+        undoable('Espaço excluído', mutate((d) => without(d, id), () => write<Trashed>('DELETE', `spaces/${id}`))),
+    }),
+    [data, error, reload, mutate],
+  )
+}
+
+/** A tela Lixeira. Restaurar, excluir de vez e esvaziar tiram a linha na hora; se o servidor recusar, o aviso diz por quê e a lista volta. */
+export function useTrash() {
+  const { data, error, reload, mutate } = useResource<TrashItem[]>('trash')
+  return useMemo(
+    () => ({
+      items: data,
+      error,
+      reload,
+      /** undefined = recusado (o espaço do item foi excluído, ou o item já saiu da lixeira). */
+      restore: (id: number) => mutate((d) => without(d, id), () => restoreTrash(id)),
+      purge: (id: number) => mutate((d) => without(d, id), () => write('DELETE', `trash/${id}`)),
+      /** Só até o item mais novo desta lista: o que entrou na lixeira depois de ela ser lida não foi visto, e fica. */
+      empty: () => mutate(() => [], () => write('DELETE', `trash?until=${Math.max(0, ...(data ?? []).map((i) => i.id))}`)),
     }),
     [data, error, reload, mutate],
   )
@@ -252,8 +315,14 @@ export function useSpaceStore(spaceId: number) {
               },
               () => write('POST', `tasks/${id}/move`, () => ({ status_id: statusId, before_id: real(beforeId) })),
             ),
+      /**
+       * As exclusões daqui não pedem confirmação: o item some na hora, vai para a lixeira e o aviso "… · Desfazer" o traz
+       * de volta. undefined = recusado.
+       */
       removeTask: (id: number) =>
-        id < 0 ? unborn : mutate((d) => ({ ...d, tasks: without(d.tasks, id) }), () => write('DELETE', `tasks/${id}`)),
+        id < 0
+          ? unborn
+          : undoable('Tarefa excluída', mutate((d) => ({ ...d, tasks: without(d.tasks, id) }), () => write<Trashed>('DELETE', `tasks/${id}`))),
 
       createStatus: (body: Pick<Status, 'name' | 'color'>) =>
         mutate(null, () => write<Status>('POST', 'statuses', () => ({ space_id: spaceId, ...body })), (d, r) => ({ ...d, statuses: [...d.statuses, r] })),
@@ -272,16 +341,26 @@ export function useSpaceStore(spaceId: number) {
           (d) => ({ ...d, statuses: moveBefore(d.statuses, id, beforeId) }),
           () => write('POST', `statuses/${id}/move`, () => ({ before_id: beforeId })),
         ),
-      /** `moveTo` é obrigatório se a coluna tiver tarefas: elas vão para o fim dessa outra coluna. */
-      removeStatus: (id: number, moveTo: number | null) =>
-        mutate(
+      /**
+       * `moveTo` é obrigatório se a coluna tiver tarefas: elas vão para o fim dessa outra coluna. Só a coluna vazia tem
+       * "Desfazer": restaurar traz a coluna de volta vazia, e as tarefas ficariam onde foram parar, com a data de
+       * conclusão da coluna nova. Com tarefas (a tela já perguntou antes), o aviso não promete o que não desfaz.
+       * ponytail: para desfazer também isso, remove() em server/api.ts teria de guardar na lixeira a coluna de destino e
+       * id, posição e done_at de cada tarefa movida, e restore() devolvê-las. Fazer se a falta for sentida.
+       */
+      removeStatus: (id: number, moveTo: number | null) => {
+        const deleted = mutate(
           (d) => {
             const done = moveTo ? isDone(d, moveTo) : undefined
             const moved = d.tasks.filter((t) => t.status_id === id).map((t) => ({ ...t, status_id: moveTo ?? t.status_id, done_at: stamp(done, t.done_at) }))
             return { ...d, statuses: without(d.statuses, id), tasks: [...d.tasks.filter((t) => t.status_id !== id), ...moved] }
           },
-          () => write('DELETE', `statuses/${id}${moveTo ? `?move_to=${moveTo}` : ''}`),
-        ),
+          () => write<Trashed>('DELETE', `statuses/${id}${moveTo ? `?move_to=${moveTo}` : ''}`),
+        )
+        if (!moveTo) return undoable('Coluna excluída', deleted)
+        toast('Coluna excluída')
+        return deleted
+      },
 
       createDoc: (body: { title: string; content?: string }) =>
         mutate(
@@ -316,19 +395,20 @@ export function useSpaceStore(spaceId: number) {
           return { ok: true }
         } catch (err) {
           if (err instanceof ApiError && err.status === 409) return { ok: false, conflict: err.data as Doc }
-          toast((err as Error).message, 'error')
+          refused(err)
           return { ok: false, conflict: null }
         }
       },
       keepMine: (conflict: DocMeta) => void revs.current.set(conflict.id, conflict.rev),
-      removeDoc: (id: number) => mutate((d) => ({ ...d, docs: without(d.docs, id) }), () => write('DELETE', `docs/${id}`)),
+      removeDoc: (id: number) =>
+        undoable('Doc excluído', mutate((d) => ({ ...d, docs: without(d.docs, id) }), () => write<Trashed>('DELETE', `docs/${id}`))),
 
       createBookmark: (body: New<Bookmark>) =>
         mutate(null, () => write<Bookmark>('POST', 'bookmarks', () => ({ space_id: spaceId, ...body })), (d, r) => ({ ...d, bookmarks: [r, ...d.bookmarks] })),
       updateBookmark: (id: number, patch: Partial<New<Bookmark>>) =>
         mutate((d) => ({ ...d, bookmarks: patchById(d.bookmarks, id, patch) }), () => write('PATCH', `bookmarks/${id}`, () => patch)),
       removeBookmark: (id: number) =>
-        mutate((d) => ({ ...d, bookmarks: without(d.bookmarks, id) }), () => write('DELETE', `bookmarks/${id}`)),
+        undoable('Bookmark excluído', mutate((d) => ({ ...d, bookmarks: without(d.bookmarks, id) }), () => write<Trashed>('DELETE', `bookmarks/${id}`))),
       reload,
     }
   }, [spaceId, data, missing, error, reload, mutate])

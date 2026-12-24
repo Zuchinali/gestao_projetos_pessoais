@@ -6,12 +6,13 @@ import { Dialog } from '../ui.tsx'
  */
 export const GANTT_TODAY = 'gantt-hoje'
 
-/** Os atalhos de uma tecla moram no ouvinte do Shell (src/App.tsx); os do Quadro e do Gantt, nas telas deles. */
+/** Os atalhos de uma tecla e o Ctrl+K moram no ouvinte do Shell (src/App.tsx); os do Quadro e do Gantt, nas telas deles. */
 const GROUPS: [title: string, rows: [keys: string[], does: string][]][] = [
   ['Em qualquer tela', [
     [['1', '2', '3', '4'], 'Quadro, Gantt, Docs e Bookmarks'],
     [['N'], 'Nova tarefa'],
-    [['/'], 'Filtrar as tarefas; nos Docs e nos Bookmarks, buscar'],
+    [['Ctrl', 'K'], 'Buscar em tudo, ir para um espaço ou rodar uma ação'],
+    [['/'], 'Filtrar as tarefas; nos Docs e nos Bookmarks, buscar; sem campo na tela, buscar em tudo'],
     [['T'], 'No Gantt, ir para hoje'],
     [['?'], 'Abrir esta lista'],
   ]],

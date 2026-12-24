@@ -45,6 +45,37 @@ export type Bookmark = {
   created_at: string
 }
 
+/** Versão guardada de um doc. `saved_at`: até quando o doc esteve assim (foi guardada ao ser substituída). */
+export type DocVersion = { id: number; title: string; saved_at: string; /** Tamanho do texto, em caracteres. */ size: number }
+export type DocVersionContent = DocVersion & { content: string }
+
+export type TrashKind = 'space' | 'status' | 'task' | 'doc' | 'bookmark'
+export type TrashItem = {
+  id: number
+  kind: TrashKind
+  /** O espaço a que o item pertencia (para espaço, o dele mesmo). */
+  space_id: number
+  /** Nome desse espaço, ou null se ele não existe mais: sempre null quando o item é o próprio espaço. */
+  space: string | null
+  title: string
+  deleted_at: string
+  /** Só para espaço: quanto havia dentro. */
+  counts?: { statuses: number; tasks: number; docs: number; bookmarks: number }
+}
+/** O que voltou da lixeira. O id só muda se o de antes já estava ocupado. */
+export type Restored = { kind: TrashKind; space_id: number; id: number }
+
+export type SearchHit = {
+  kind: 'task' | 'doc' | 'bookmark'
+  id: number
+  space_id: number
+  /** Nome do espaço. */
+  space: string
+  title: string
+  /** Trecho do texto em volta do que foi achado, sem Markdown; pode ser vazio. */
+  snippet: string
+}
+
 /** Tudo de um espaço, já ordenado para exibição. */
 export type SpaceData = { statuses: Status[]; tasks: Task[]; docs: DocMeta[]; bookmarks: Bookmark[] }
 

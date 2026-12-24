@@ -43,13 +43,15 @@ export function Bookmarks({ store }: { store: SpaceStore }) {
     return () => document.removeEventListener('paste', onPaste)
   }, [])
 
-  async function confirmRemove(b: Bookmark) {
-    const ok = await confirmDialog({
-      title: `Excluir "${b.title}"?`,
-      message: 'O link será apagado deste espaço.',
-      action: 'Excluir bookmark',
-    })
-    if (ok) await store.removeBookmark(b.id)
+  /**
+   * Sem pergunta: a store mostra "Bookmark excluído · Desfazer". O foco, que o menu acabou de devolver ao botão dele,
+   * sumiria com o cartão e iria para o começo da página: vai para o link vizinho ou, sem vizinho, para "Novo bookmark".
+   */
+  function remove(b: Bookmark) {
+    const card = document.activeElement?.closest('li')
+    const near = (card?.nextElementSibling ?? card?.previousElementSibling)?.querySelector('a')
+    void store.removeBookmark(b.id)
+    requestAnimationFrame(() => (near ?? document.querySelector<HTMLElement>('.marks .btn-primary'))?.focus())
   }
 
   const newButton = (
@@ -98,7 +100,7 @@ export function Bookmarks({ store }: { store: SpaceStore }) {
                       { label: 'Editar', icon: <Pencil size={16} />, onSelect: () => setEditing({ bookmark: b }) },
                       { label: 'Copiar link', icon: <Copy size={16} />, onSelect: () => void copyText(b.url) },
                       'separator',
-                      { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemove(b) },
+                      { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => remove(b) },
                     ]}
                   />
                 </li>

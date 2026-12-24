@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { purgeTrash } from './api.ts'
 
 const HORA = 3_600_000
 
@@ -50,7 +51,10 @@ export function dailyBackup(db: DatabaseSync, dir: string, keep = 14, now = new 
   return file
 }
 
-/** Uma cópia por dia em BACKUP_DIR ou `<pasta do banco>/backups`. Falha aqui nunca derruba o servidor. */
+/**
+ * Uma cópia por dia em BACKUP_DIR ou `<pasta do banco>/backups` e, junto, a limpeza da lixeira (30 dias).
+ * Falha aqui nunca derruba o servidor.
+ */
 export function startBackups(db: DatabaseSync, dbPath: string) {
   if (dbPath === ':memory:') return
   const dir = process.env.BACKUP_DIR || join(dirname(dbPath), 'backups')
@@ -58,11 +62,15 @@ export function startBackups(db: DatabaseSync, dbPath: string) {
     try {
       const file = dailyBackup(db, dir, 14, new Date(), basename(dbPath, '.db'))
       if (file) console.log(`Backup do dia em ${file}`)
+      // Só depois da cópia: o backup do dia ainda leva o que a limpeza apaga, e se ele falhou nada some de vez nesta hora.
+      const n = purgeTrash(db)
+      if (n) console.log(`Lixeira: ${n} item(ns) com mais de 30 dias apagado(s) de vez.`)
     } catch (err) {
-      console.error('Backup automático falhou:', err)
+      console.error('Backup automático ou limpeza da lixeira falhou:', err)
     }
   }
   run()
   // De hora em hora: como nada acontece se a cópia do dia já existe, dá uma por dia mesmo com o servidor sempre ligado.
+  // A limpeza da lixeira roda toda hora.
   setInterval(run, HORA).unref()
 }

@@ -1,4 +1,6 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { plain } from '../shared/text.ts'
+import type { Restored, SearchHit, TrashKind } from '../shared/types.ts'
 import { tx } from './db.ts'
 
 export class HttpError extends Error {
@@ -130,6 +132,51 @@ const DEFAULT_STATUSES: [string, string, number][] = [
   ['Concluído', '#2c7d4f', 1],
 ]
 
+const KIND: Record<Table, TrashKind> = { spaces: 'space', statuses: 'status', tasks: 'task', docs: 'doc', bookmarks: 'bookmark' }
+/** O que cada entrada da lixeira guarda: a linha e, conforme o tipo, o que saiu junto com ela. */
+type Trashed = { row: Row; versions?: Row[]; statuses?: Row[]; tasks?: Row[]; docs?: Row[]; bookmarks?: Row[] }
+
+const TRASH_DAYS = 30
+const VERSION_GAP = 10 * 60_000
+const VERSIONS_KEPT = 50
+const MAX_HITS = 50
+
+/** Apaga de vez o que está na lixeira há mais de 30 dias e diz quantos foram. As versões dos docs moram dentro da entrada e vão junto. */
+export function purgeTrash(db: DatabaseSync, now = new Date()): number {
+  const limit = new Date(now.getTime() - TRASH_DAYS * 86_400_000).toISOString()
+  return Number(db.prepare('DELETE FROM trash WHERE deleted_at < ?').run(limit).changes)
+}
+
+/** Texto corrido para o trecho da busca: sem a marcação do Markdown. */
+const unmark = (s: string) =>
+  s
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1') // link e imagem: fica o texto
+    .replace(/^\s*(#{1,6}|>|[-*+]|\d+\.)\s+(\[[ xX]\]\s+)?/gm, '') // título, citação, item de lista e caixa de marcar
+    .replace(/[*`~|]+|[-=_]{3,}/g, '') // ênfase, código, riscado, tabela e linha divisória
+    .replace(/\s+/g, ' ')
+    .trim()
+
+/** Rodízio entre os tipos: a primeira linha de cada `kind`, depois a segunda de cada, e assim por diante. */
+function takeTurns<T extends { kind?: unknown }>(rows: T[]): T[] {
+  const seen = new Map<unknown, number>()
+  const turn = new Map(rows.map((r) => [r, seen.set(r.kind, (seen.get(r.kind) ?? 0) + 1).get(r.kind)!]))
+  return rows.toSorted((a, b) => turn.get(a)! - turn.get(b)!)
+}
+
+/** Até ~120 caracteres do texto em volta da primeira palavra achada; o começo dele se nenhuma está lá (achou só no título). */
+function snippet(body: string, words: string[]): string {
+  // NFC: letra acentuada é um caractere só, então a posição achada no texto sem acento vale para o texto com acento.
+  // ponytail: cada letra sem forma composta (rara em português) desloca o trecho em um caractere; mapear posição a posição se aparecer.
+  const text = unmark(body).normalize('NFC')
+  const flat = plain(text)
+  const found = words.map((w) => flat.indexOf(w)).filter((i) => i >= 0)
+  const at = found.length ? Math.min(...found) : 0
+  let start = Math.max(0, at - 40)
+  const space = text.indexOf(' ', start)
+  if (start > 0 && space >= 0 && space < at) start = space + 1 // começa em palavra inteira
+  return (start > 0 ? '…' : '') + text.slice(start, start + 120).trim() + (start + 120 < text.length ? '…' : '')
+}
+
 function pick(table: Table, body: Body): Row {
   const out: Row = {}
   for (const [col, check] of Object.entries(TABLES[table])) {
@@ -152,13 +199,14 @@ function present(table: Table, row: Row): Row {
 
 export function createApi(db: DatabaseSync) {
   const all = (sql: string, ...args: SQLInputValue[]) => db.prepare(sql).all(...args) as Row[]
+  const one = (sql: string, ...args: SQLInputValue[]) => db.prepare(sql).get(...args) as Row | undefined
+  const fail = (status: number, msg: string): never => {
+    throw new HttpError(status, msg)
+  }
   const get = (table: Table, rowId: number): Row =>
-    (db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(rowId) as Row | undefined) ??
-    (() => {
-      throw new HttpError(404, 'Este item não existe mais.')
-    })()
+    one(`SELECT * FROM ${table} WHERE id = ?`, rowId) ?? fail(404, 'Este item não existe mais.')
 
-  function insert(table: Table, row: Row): number {
+  function insert(table: Table | 'trash' | 'doc_versions', row: Row): number {
     const cols = Object.keys(row)
     const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
     return Number(db.prepare(sql).run(...Object.values(row)).lastInsertRowid)
@@ -177,6 +225,10 @@ export function createApi(db: DatabaseSync) {
   const syncDone = db.prepare(`
     UPDATE tasks SET done_at = CASE WHEN done_at IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END
     WHERE (done_at IS NULL) = (SELECT done FROM statuses WHERE id = tasks.status_id)`)
+
+  /** A coluna em que entra o que chega de fora ao espaço: a primeira não concluída, ou a primeira. */
+  const firstStatus = (spaceId: number) =>
+    one('SELECT id FROM statuses WHERE space_id = ? ORDER BY done, position, id LIMIT 1', spaceId)?.id as number | undefined
 
   /** Regras que cruzam campos de uma tarefa. */
   function checkTask(t: Row) {
@@ -220,6 +272,15 @@ export function createApi(db: DatabaseSync) {
       if (body.rev !== current.rev) throw new HttpError(409, 'Este doc foi alterado em outro lugar.', current)
       row.rev = (current.rev as number) + 1
       row.updated_at = new Date().toISOString()
+      const was = current.content as string
+      const next = (row.content ?? was) as string
+      if (next !== was || (row.title ?? current.title) !== current.title) {
+        const last = one('SELECT saved_at FROM doc_versions WHERE doc_id = ? ORDER BY id DESC LIMIT 1', rowId)
+        // Texto que encolheu muito pode ser um apagão sem querer: guarda mesmo que a última versão seja de agora há pouco.
+        const lost = was.length - next.length
+        const shrank = lost > 200 && lost > was.length * 0.3
+        if (!last || shrank || Date.now() - Date.parse(last.saved_at as string) > VERSION_GAP) keepVersion(current)
+      }
     }
     if (table === 'tasks') {
       if (body.base && typeof body.base === 'object') mergeTask(current, row, body.base as Body)
@@ -262,8 +323,7 @@ export function createApi(db: DatabaseSync) {
       statusId = id(body.status_id) as number
       if (get('statuses', statusId).space_id !== spaceId) bad('A coluna é de outro espaço.')
     } else if (spaceId !== current.space_id) {
-      const first = db.prepare('SELECT id FROM statuses WHERE space_id = ? ORDER BY done, position, id LIMIT 1').get(spaceId)
-      statusId = (first ?? bad('O espaço de destino não tem colunas.')).id as number
+      statusId = firstStatus(spaceId) ?? bad('O espaço de destino não tem colunas.')
     }
     if (statusId !== current.status_id) {
       db.prepare('UPDATE tasks SET space_id = ?, status_id = ?, position = ? WHERE id = ?')
@@ -273,8 +333,40 @@ export function createApi(db: DatabaseSync) {
     return present('tasks', get('tasks', rowId))
   }
 
+  /** Guarda no histórico o doc como está, antes de ser substituído, e mantém só as versões mais recentes dele. */
+  function keepVersion(doc: Row) {
+    insert('doc_versions', { doc_id: doc.id!, title: doc.title!, content: doc.content!, saved_at: new Date().toISOString() })
+    db.prepare('DELETE FROM doc_versions WHERE doc_id = ? AND id <= (SELECT id FROM doc_versions WHERE doc_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)')
+      .run(doc.id!, doc.id!, VERSIONS_KEPT)
+  }
+  const VERSION_COLS = 'id, title, saved_at, length(content) AS size'
+  const version = (docId: number, versionId: number): Row =>
+    one(`SELECT ${VERSION_COLS}, content FROM doc_versions WHERE id = ? AND doc_id = ?`, versionId, docId) ??
+    fail(404, 'Esta versão não existe mais.')
+
+  /** Põe a versão escolhida no lugar da atual, que antes vai para o histórico: nada se perde. */
+  function restoreVersion(docId: number, versionId: number) {
+    const doc = get('docs', docId)
+    const v = version(docId, versionId)
+    if (v.title !== doc.title || v.content !== doc.content) {
+      keepVersion(doc)
+      db.prepare('UPDATE docs SET title = ?, content = ?, rev = rev + 1, updated_at = ? WHERE id = ?')
+        .run(v.title!, v.content!, new Date().toISOString(), docId)
+    }
+    return get('docs', docId)
+  }
+
+  /** Tira do histórico as versões desses docs e as devolve: vão para a lixeira junto com eles. */
+  function takeVersions(where: string, arg: number): Row[] {
+    const rows = all(`SELECT * FROM doc_versions WHERE ${where} ORDER BY id`, arg)
+    db.prepare(`DELETE FROM doc_versions WHERE ${where}`).run(arg)
+    return rows
+  }
+
+  /** Nada é apagado direto: vai para a lixeira, na mesma transação, com o que for preciso para voltar. */
   function remove(table: Table, rowId: number, query: URLSearchParams) {
     const current = get(table, rowId)
+    const kept: Trashed = { row: current }
     if (table === 'statuses') {
       const others = all('SELECT id FROM statuses WHERE space_id = ? AND id <> ?', current.space_id!, rowId)
       if (!others.length) bad('O quadro precisa de pelo menos uma coluna.')
@@ -288,8 +380,111 @@ export function createApi(db: DatabaseSync) {
         syncDone.run()
       }
     }
+    if (table === 'docs') kept.versions = takeVersions('doc_id = ?', rowId)
+    if (table === 'spaces') {
+      for (const t of ['statuses', 'tasks', 'docs', 'bookmarks'] as const) {
+        kept[t] = all(`SELECT * FROM ${t} WHERE space_id = ? ORDER BY id`, rowId)
+      }
+      kept.versions = takeVersions('doc_id IN (SELECT id FROM docs WHERE space_id = ?)', rowId)
+    }
+    // ponytail: um doc enorme com 50 versões vira um JSON só (até ~100 MB no pior caso); guardar as versões à parte se pesar.
+    const trashId = insert('trash', {
+      kind: KIND[table],
+      space_id: table === 'spaces' ? rowId : current.space_id!,
+      title: (current.name ?? current.title)!,
+      payload: JSON.stringify(kept),
+    })
     db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(rowId)
-    return null
+    return { trash_id: trashId }
+  }
+
+  function trashList() {
+    const counts = ['statuses', 'tasks', 'docs', 'bookmarks'].map((t) => `'${t}', json_array_length(t.payload, '$.${t}')`)
+    return all(`
+      SELECT t.id, t.kind, t.space_id, s.name AS space, t.title, t.deleted_at,
+        CASE WHEN t.kind = 'space' THEN json_object(${counts.join(', ')}) END AS counts
+      FROM trash t LEFT JOIN spaces s ON s.id = t.space_id
+      ORDER BY t.deleted_at DESC, t.id DESC`,
+    ).map(({ counts: c, ...item }) => (c ? { ...item, counts: JSON.parse(c as string) } : item))
+  }
+
+  /**
+   * Recoloca a linha com o id de antes, para links e gravações pendentes continuarem valendo. Se ele foi ocupado
+   * (só acontece com o banco mexido por fora: o SQLite não reaproveita id), entra com um novo. Devolve o id que ficou.
+   */
+  function putBack(table: Table, row: Row): number {
+    const { id: old, ...rest } = row
+    return insert(table, one(`SELECT 1 FROM ${table} WHERE id = ?`, old!) ? rest : row)
+  }
+  function putBackDoc(row: Row, versions: Row[]): number {
+    const docId = putBack('docs', row)
+    for (const { id: _, ...v } of versions) if (v.doc_id === row.id) insert('doc_versions', { ...v, doc_id: docId })
+    return docId
+  }
+
+  function restore(trashId: number): Restored {
+    const entry = one('SELECT * FROM trash WHERE id = ?', trashId) ?? fail(404, 'Este item não está mais na lixeira.')
+    const kind = entry.kind as TrashKind
+    const kept = JSON.parse(entry.payload as string) as Trashed
+    const row = kept.row
+    let spaceId = entry.space_id as number
+    let newId: number
+    if (kind === 'space') {
+      newId = spaceId = putBack('spaces', row)
+      const statusIds = new Map(kept.statuses!.map((s) => [s.id, putBack('statuses', { ...s, space_id: spaceId })]))
+      for (const t of kept.tasks!) putBack('tasks', { ...t, space_id: spaceId, status_id: statusIds.get(t.status_id)! })
+      for (const d of kept.docs!) putBackDoc({ ...d, space_id: spaceId }, kept.versions!)
+      for (const b of kept.bookmarks!) putBack('bookmarks', { ...b, space_id: spaceId })
+    } else {
+      if (!one('SELECT 1 FROM spaces WHERE id = ?', spaceId)) {
+        const inTrash = one("SELECT 1 FROM trash WHERE kind = 'space' AND space_id = ?", spaceId)
+        fail(409, inTrash ? 'O espaço deste item foi excluído. Restaure o espaço primeiro.' : 'O espaço deste item não existe mais.')
+      }
+      // A coluna volta vazia (as tarefas dela foram para outra coluna quando ela saiu), na posição que tinha: excluir não
+      // renumera as vizinhas, e se houve arraste no meio o ORDER BY position, id desempata.
+      // Tarefa cuja coluna sumiu vai para o fim da primeira coluna; se a coluna existe, volta para o lugar em que estava.
+      if (kind === 'task' && one('SELECT space_id FROM statuses WHERE id = ?', row.status_id)?.space_id !== spaceId) {
+        row.status_id = firstStatus(spaceId) ?? fail(409, 'O espaço deste item não tem colunas.')
+        row.position = nextPosition('tasks', row.status_id)
+      }
+      const table = (Object.keys(KIND) as Table[]).find((t) => KIND[t] === kind)!
+      newId = kind === 'doc' ? putBackDoc(row, kept.versions!) : putBack(table, row)
+      if (kind === 'task') syncDone.run()
+    }
+    db.prepare('DELETE FROM trash WHERE id = ?').run(trashId)
+    return { kind, space_id: spaceId, id: newId }
+  }
+
+  /** Todas as palavras precisam aparecer, sem acento nem caixa. Primeiro quem tem todas no título, depois o resto. */
+  function search(q: string): SearchHit[] {
+    if (q.length > 200) bad('Busca longa demais.')
+    if (q.trim().length < 2) return []
+    const words = plain(q).split(/\s+/).filter(Boolean)
+    // ponytail: lê tudo e compara em JavaScript a cada busca; trocar por FTS5 do SQLite se passar de alguns milhares
+    // de itens ou de dezenas de MB de texto (a busca ficar perceptível).
+    const from = (table: string) => `FROM ${table} x JOIN spaces s ON s.id = x.space_id ORDER BY x.id DESC`
+    const rows = [
+      ...all(`SELECT 'task' AS kind, x.id, x.space_id, s.name AS space, x.title,
+        x.description || char(10) || (SELECT coalesce(group_concat(value, ' '), '') FROM json_each(x.tags)) AS body ${from('tasks')}`),
+      ...all(`SELECT 'doc' AS kind, x.id, x.space_id, s.name AS space, x.title, x.content AS body ${from('docs')}`),
+      ...all(`SELECT 'bookmark' AS kind, x.id, x.space_id, s.name AS space, x.title, x.url || char(10) || x.description AS body ${from('bookmarks')}`),
+    ]
+    const inTitle: Row[] = []
+    const inText: Row[] = []
+    for (const r of rows) {
+      const title = plain(r.title as string)
+      if (words.every((w) => title.includes(w))) inTitle.push(r)
+      else {
+        const text = `${title}\n${plain(r.body as string)}`
+        if (words.every((w) => text.includes(w))) inText.push(r)
+      }
+    }
+    // O corte é por rodízio entre os tipos, para 50 tarefas não deixarem de fora o doc e o bookmark que também casam.
+    // A ordem mostrada não muda: título antes de texto e, em cada faixa, tarefas, docs e bookmarks.
+    const kept = new Set([...takeTurns(inTitle), ...takeTurns(inText)].slice(0, MAX_HITS))
+    return [...inTitle, ...inText]
+      .filter((r) => kept.has(r))
+      .map(({ body, ...hit }) => ({ ...hit, snippet: snippet(body as string, words) }) as SearchHit)
   }
 
   function spaceData(spaceId: number) {
@@ -303,7 +498,36 @@ export function createApi(db: DatabaseSync) {
   }
 
   function route(method: string, path: string, query: URLSearchParams, body: Body): unknown {
-    const [table, rawId, action, extra] = path.split('/')
+    const parts = path.split('/')
+    const [table, rawId, action, extra, last] = parts
+    const num = (s: string | undefined) => (s !== undefined && /^\d{1,15}$/.test(s) ? Number(s) : fail(404, 'Rota não encontrada.'))
+    const is = (m: string, length: number) => method === m && parts.length === length
+
+    if (table === 'search' && is('GET', 1)) return search(query.get('q') ?? '')
+    if (table === 'trash') {
+      if (is('GET', 1)) return trashList()
+      if (is('DELETE', 1)) {
+        // Só até o item mais novo que a tela mostrou na pergunta: o que entrou na lixeira depois (por outro aparelho,
+        // ou antes de um pedido guardado sem conexão ser reenviado) nunca foi visto, e fica.
+        const until = query.get('until') ?? ''
+        if (!/^\d{1,15}$/.test(until)) bad('Diga até qual item esvaziar a lixeira.')
+        db.prepare('DELETE FROM trash WHERE id <= ?').run(Number(until))
+        return null
+      }
+      if (is('DELETE', 2)) {
+        if (!db.prepare('DELETE FROM trash WHERE id = ?').run(num(rawId)).changes) fail(404, 'Este item não está mais na lixeira.')
+        return null
+      }
+      if (is('POST', 3) && action === 'restore') return restore(num(rawId))
+      fail(404, 'Rota não encontrada.')
+    }
+    if (table === 'docs' && action === 'versions') {
+      const docId = num(rawId)
+      if (is('GET', 3)) return get('docs', docId) && all(`SELECT ${VERSION_COLS} FROM doc_versions WHERE doc_id = ? ORDER BY id DESC`, docId)
+      if (is('GET', 4)) return version(docId, num(extra))
+      if (is('POST', 5) && last === 'restore') return restoreVersion(docId, num(extra))
+      fail(404, 'Rota não encontrada.')
+    }
     if (!isTable(table) || extra !== undefined) throw new HttpError(404, 'Rota não encontrada.')
     if (rawId === undefined) {
       if (method === 'GET' && table === 'spaces') return all('SELECT * FROM spaces ORDER BY position, id')

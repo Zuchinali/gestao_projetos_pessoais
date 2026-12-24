@@ -70,6 +70,26 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE tasks ADD COLUMN done_at TEXT;
   UPDATE tasks SET done_at = created_at WHERE status_id IN (SELECT id FROM statuses WHERE done);
   `,
+  // Lixeira e histórico dos docs. Nenhuma das duas tem chave estrangeira: a lixeira guarda o que já não existe, e as
+  // versões de um doc excluído vão para dentro da entrada dele na lixeira (payload), de onde voltam ao restaurar.
+  `
+  CREATE TABLE trash (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('space', 'status', 'task', 'doc', 'bookmark')),
+    space_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    deleted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  ) STRICT;
+  CREATE TABLE doc_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    saved_at TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX doc_versions_doc ON doc_versions(doc_id, id);
+  `,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length

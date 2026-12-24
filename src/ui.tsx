@@ -56,22 +56,19 @@ export function IconButton({ label, className = '', ...props }: { label: string 
   return <button type="button" className={`icon-btn ${className}`} aria-label={label} title={label} {...props} />
 }
 
+export function toggleTheme() {
+  const swap = () => {
+    const { dataset } = document.documentElement
+    dataset.theme = dataset.theme === 'light' ? 'dark' : 'light'
+    remember('tema', dataset.theme)
+  }
+  // Onde o navegador sabe, a tela inteira esmaece de um tema para o outro, em vez de cada peça mudar no seu tempo.
+  if (document.startViewTransition) document.startViewTransition(swap)
+  else swap()
+}
+
 export function ThemeToggle() {
-  return (
-    <IconButton
-      label="Alternar tema" className="theme-toggle"
-      onClick={() => {
-        const swap = () => {
-          const { dataset } = document.documentElement
-          dataset.theme = dataset.theme === 'light' ? 'dark' : 'light'
-          remember('tema', dataset.theme)
-        }
-        // Onde o navegador sabe, a tela inteira esmaece de um tema para o outro, em vez de cada peça mudar no seu tempo.
-        if (document.startViewTransition) document.startViewTransition(swap)
-        else swap()
-      }}
-    />
-  )
+  return <IconButton label="Alternar tema" className="theme-toggle" onClick={toggleTheme} />
 }
 
 /**
@@ -315,26 +312,32 @@ export function toast(text: string, kind: Toast['kind'] = 'info', { action }: { 
   // Cabem três. Sai primeiro o mais antigo dos que somem sozinhos; erro só sai antes da hora se os três forem erros.
   const out = shown.length < 3 ? null : (shown.find((t) => t.kind !== 'error') ?? shown[0])
   setOverlays({ toasts: [...shown.filter((t) => t !== out), { id, text, kind, action }] })
+  if (kind === 'error') return
+  // Com o foco ou o mouse num aviso, nenhum some: o foco cairia no começo da página, e o clique, no que está por baixo.
+  // (No toque não há mouse parado: o :hover fica preso no último toque.)
+  const held = `.toast:focus-within${matchMedia('(hover: hover)').matches ? ', .toast:hover' : ''}`
+  const expire = () => void (document.querySelector(held) ? setTimeout(expire, 1000) : dismiss(id))
   // Com ação, fica o tempo de alcançar o botão.
-  if (kind !== 'error') setTimeout(() => dismiss(id), action ? 8000 : 3500)
+  setTimeout(expire, action ? 8000 : 3500)
 }
 
-/** Copia para a área de transferência e avisa. */
-export async function copyText(text: string) {
+/** Copia para a área de transferência e avisa. false = não deu (o aviso de erro já apareceu). */
+export async function copyText(text: string): Promise<boolean> {
+  let ok = true
   try {
     await navigator.clipboard.writeText(text)
-    toast('Copiado.')
   } catch {
     // Sem https (celular acessando pelo IP da casa) navigator.clipboard não existe: vale o jeito antigo.
     const area = document.createElement('textarea')
     area.value = text
     ;(document.querySelector('dialog[open]') ?? document.body).append(area)
     area.select()
-    const ok = document.execCommand('copy')
+    ok = document.execCommand('copy')
     area.remove()
-    if (ok) toast('Copiado.')
-    else toast('Não deu para copiar.', 'error')
   }
+  if (ok) toast('Copiado.')
+  else toast('Não deu para copiar.', 'error')
+  return ok
 }
 
 /** Diz `text` ao leitor de tela sem mostrar nada: "Movida para Em andamento, posição 2 de 5". */

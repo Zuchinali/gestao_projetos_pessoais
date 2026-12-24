@@ -10,19 +10,21 @@ import { getNet, login, logout, read, useNet } from './api.ts'
 import { today } from './dates.ts'
 import { filterTasks, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
 import { closeItem, go, href, TABS, useRoute, type Route, type Tab } from './router.ts'
-import { useSpaces, useSpaceStore, type SpaceStore, type TaskViewProps } from './store.ts'
+import { useSpaces, useSpaceStore, useTrash, type SpaceStore, type TaskViewProps } from './store.ts'
 import {
   ColorPicker, colorVar, confirmDialog, Dialog, EmptyState, Field, IconButton, Menu, nextColor, Overlays, PRIORITIES, recall, remember,
-  reopen, SaveState, ThemeToggle, toast,
+  reopen, SaveState, ThemeToggle, toast, toggleTheme,
 } from './ui.tsx'
 import { Board } from './views/Board.tsx'
 import { Bookmarks } from './views/Bookmarks.tsx'
 import { Docs } from './views/Docs.tsx'
 import { Gantt } from './views/Gantt.tsx'
 import { NewTask } from './views/NewTask.tsx'
+import { SearchPalette, type Command } from './views/Search.tsx'
 import { GANTT_TODAY, Shortcuts } from './views/Shortcuts.tsx'
 import { TaskActionsHost } from './views/task-actions.tsx'
 import { PriorityFlag, TaskPanel } from './views/TaskPanel.tsx'
+import { Trash } from './views/Trash.tsx'
 
 const TAB_INFO: Record<Tab, { label: string; icon: typeof FileText }> = {
   quadro: { label: 'Quadro', icon: SquareKanban },
@@ -123,13 +125,17 @@ function Shell() {
   const { spaces, error, reload, create, update, move, remove } = useSpaces()
   const [editing, setEditing] = useState<Space | 'new' | null>(null)
   const [drawer, setDrawer] = useState(false)
-  const [creating, setCreating] = useState(false)
+  /** "Nova tarefa" abre a janela; "Novo doc" (da paleta) cria na hora. Os dois acontecem no SpaceView, que tem a store. */
+  const [creating, setCreating] = useState<'task' | 'doc' | null>(null)
   const [help, setHelp] = useState(false)
+  const [searching, setSearching] = useState(false)
+  /** Muda quando um espaço é excluído: se a Lixeira é a tela aberta, ela relê a lista, que não saberia do item novo. */
+  const [trashRev, setTrashRev] = useState(0)
   const space = spaces?.find((s) => s.id === route.spaceId)
 
   // Sem espaço na URL (ou um que não existe mais): abre o último usado, ou o primeiro, na aba em que foi deixado.
   useEffect(() => {
-    if (!spaces) return
+    if (!spaces || route.page) return
     if (space) {
       remember(LAST_SPACE, String(space.id))
       return remember(LAST_TAB + space.id, route.tab)
@@ -137,40 +143,49 @@ function Shell() {
     const last = Number(recall(LAST_SPACE))
     const target = spaces.find((s) => s.id === last) ?? spaces[0]
     go(target ? { spaceId: target.id, tab: lastTab(target.id) } : {}, { replace: true })
-  }, [spaces, space, route.tab])
+  }, [spaces, space, route.tab, route.page])
 
-  // Atalhos de uma tecla: o único ouvinte de teclado do app (a lista que a pessoa vê está em views/Shortcuts.tsx).
-  // Não vale com o foco num campo, com janela ou menu aberto, com Ctrl, Alt ou Meta, nem se alguém já tratou a tecla.
+  // Atalhos de uma tecla e o Ctrl+K: o único ouvinte de teclado do app (a lista que a pessoa vê está em views/Shortcuts.tsx).
+  // Os de uma tecla não valem com o foco num campo nem com Ctrl, Alt ou Meta; nenhum vale com janela ou menu aberto, nem
+  // se alguém já tratou a tecla.
   // AltGr passa: em alguns teclados é ele que escreve "/" e "?" (e o Windows o informa como Ctrl+Alt).
   const spaceId = space?.id
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const combo = e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState('AltGraph'))
-      if (e.defaultPrevented || combo || e.isComposing) return
-      // Botão de opção e caixa de seleção não recebem texto: com o foco neles o atalho vale (o zoom do Gantt é feito deles).
-      if ((e.target as Element).closest?.('input:not([type=radio], [type=checkbox]), textarea, select, [contenteditable]')) return
+      if (e.defaultPrevented || e.isComposing) return
       // Cartão pego pelo teclado no Quadro: trocar de aba ou abrir janela no meio largaria o arraste.
       if (document.querySelector('dialog[open], .menu:popover-open, .bd-dragging')) return
+      // Ctrl+K (ou ⌘K) abre a busca até com o foco num campo. Nos de Markdown ele faz o link (md-area.ts) e chega aqui
+      // com defaultPrevented. Com a busca aberta, quem trata a tecla é ela.
+      if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault()
+        return setSearching(true)
+      }
+      if (e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState('AltGraph'))) return
+      // Botão de opção e caixa de seleção não recebem texto: com o foco neles o atalho vale (o zoom do Gantt é feito deles).
+      if ((e.target as Element).closest?.('input:not([type=radio], [type=checkbox]), textarea, select, [contenteditable]')) return
       const key = e.key.toLowerCase()
       const tab = TABS[Number(key) - 1]
       if (key === '?') setHelp(true)
-      else if (!spaceId) return
-      else if (tab) go({ spaceId, tab })
-      else if (key === 'n') setCreating(true)
-      else if (key === 't' && route.tab === 'gantt') dispatchEvent(new Event(GANTT_TODAY))
       else if (key === '/') {
-        // O campo de filtro (quadro e gantt) ou o de busca da aba: o único type="search" da tela.
+        // O campo de filtro (quadro e gantt) ou o de busca da aba: o único type="search" da tela. Onde não há campo
+        // (Lixeira, poucos docs, nenhum bookmark), abre a busca em tudo.
         const field = document.querySelector<HTMLInputElement>('.view input[type=search]')
-        if (!field) return
-        field.focus()
-        field.select()
-      } else return
+        if (field) {
+          field.focus()
+          field.select()
+        } else setSearching(true)
+      } else if (!spaceId) return
+      else if (tab) go({ spaceId, tab })
+      else if (key === 'n') setCreating('task')
+      else if (key === 't' && route.tab === 'gantt') dispatchEvent(new Event(GANTT_TODAY))
+      else return
       e.preventDefault()
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   }, [spaceId, route.tab])
-  useEffect(() => setDrawer(false), [route.spaceId, route.tab])
+  useEffect(() => setDrawer(false), [route.spaceId, route.tab, route.page])
   const nav = useRef<HTMLElement>(null)
   const view = useRef<HTMLElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -203,8 +218,8 @@ function Shell() {
   }, [drawer])
   // Com um espaço aberto, quem escreve o título da aba do navegador é o SpaceView.
   useEffect(() => {
-    if (!space) document.title = 'Projetos'
-  }, [space])
+    if (!space) document.title = route.page ? 'Lixeira · Projetos' : 'Projetos'
+  }, [space, route.page])
 
   async function save(values: Pick<Space, 'name' | 'color' | 'icon'>) {
     setEditing(null)
@@ -227,10 +242,10 @@ function Shell() {
     const ok = await confirmDialog({
       title: `Excluir "${s.name}"?`,
       message: details.length
-        ? 'Serão apagados para sempre, junto com o espaço:'
+        ? 'Vão para a lixeira, junto com o espaço, e ficam lá por 30 dias:'
         : data
-          ? 'O espaço está vazio. Ele será apagado para sempre.'
-          : 'As tarefas, os docs e os bookmarks deste espaço serão apagados para sempre.',
+          ? 'O espaço está vazio. Ele vai para a lixeira e fica lá por 30 dias.'
+          : 'As tarefas, os docs e os bookmarks deste espaço vão com ele para a lixeira e ficam lá por 30 dias.',
       details,
       action: 'Excluir espaço',
     })
@@ -241,8 +256,22 @@ function Shell() {
     const i = spaces!.findIndex((x) => x.id === s.id)
     const next = links[i + 1] ?? links[i - 1]
     setTimeout(() => next?.focus())
-    await remove(s.id)
+    if (await remove(s.id)) setTrashRev((n) => n + 1)
   }
+
+  /** O que a busca lista além dos resultados: os espaços e as ações. As de tarefa e doc valem no espaço aberto. */
+  const commands = (): Command[] => [
+    ...(spaces ?? []).map((s) => ({ kind: 'espaço' as const, label: s.name, run: () => go({ spaceId: s.id, tab: lastTab(s.id) }) })),
+    ...(space
+      ? [
+          { kind: 'ação' as const, label: 'Nova tarefa', run: () => setCreating('task') },
+          { kind: 'ação' as const, label: 'Novo doc', run: () => setCreating('doc') },
+        ]
+      : []),
+    { kind: 'ação', label: 'Lixeira', run: () => go({ page: 'lixeira' }) },
+    { kind: 'ação', label: 'Trocar tema', run: toggleTheme },
+    { kind: 'ação', label: 'Atalhos', run: () => setHelp(true) },
+  ]
 
   if (!spaces && !error) return <Boot />
 
@@ -300,6 +329,18 @@ function Shell() {
           ))}
         </ul>
         <div className="sidebar-foot">
+          <a
+            className="btn btn-ghost" href={href({ page: 'lixeira' })} aria-current={route.page ? 'page' : undefined}
+            onClick={(e) => {
+              if (!drawer) return
+              // Como nos espaços: a entrada da gaveta no histórico dá lugar à da lixeira.
+              e.preventDefault()
+              if (route.page) closeDrawer()
+              else go({ page: 'lixeira' }, { replace: true })
+            }}
+          >
+            <Trash2 size={16} /> Lixeira
+          </a>
           <button type="button" className="btn btn-ghost" title="Atalhos de teclado (?)" onClick={() => setHelp(true)}><Keyboard size={16} /> Atalhos</button>
           <a className="btn btn-ghost" href="/api/backup" download={`projetos-${today()}.db`}><Download size={16} /> Baixar backup</a>
           <button type="button" className="btn btn-ghost" onClick={logout}><LogOut size={16} /> Sair</button>
@@ -329,11 +370,15 @@ function Shell() {
               </nav>
             </>
           )}
+          {route.page && <div className="topbar-space"><h1>Lixeira</h1></div>}
           <SaveState />
+          <IconButton label="Buscar" title="Buscar (Ctrl+K)" aria-keyshortcuts="Control+K" onClick={() => setSearching(true)}>
+            <Search size={18} />
+          </IconButton>
           {space && (
             <button
               type="button" className="btn new-task" aria-label="Nova tarefa" title="Nova tarefa (N)" aria-keyshortcuts="N"
-              onClick={() => setCreating(true)}
+              onClick={() => setCreating('task')}
             >
               <Plus size={16} /><span>Nova tarefa</span>
             </button>
@@ -341,10 +386,12 @@ function Shell() {
           <ThemeToggle />
         </header>
         <main ref={view} className="view">
-          {space ? (
+          {route.page ? (
+            <TrashPage key={trashRev} onSpaceRestored={reload} />
+          ) : space ? (
             <SpaceView
               key={space.id} space={space} spaces={spaces!} route={route} onMissing={reload}
-              creating={creating} onCreated={() => setCreating(false)}
+              creating={creating} onCreated={() => setCreating(null)}
             />
           ) : !spaces ? (
             error && <LoadError message={error} retry={reload} />
@@ -361,6 +408,7 @@ function Shell() {
 
       {editing && <SpaceDialog space={editing === 'new' ? null : editing} count={spaces?.length ?? 0} onClose={() => setEditing(null)} onSave={save} />}
       {help && <Shortcuts onClose={() => setHelp(false)} />}
+      {searching && <SearchPalette commands={commands()} onClose={() => setSearching(false)} />}
       <TaskActionsHost spaces={spaces ?? []} />
     </div>
   )
@@ -387,11 +435,26 @@ function LoadError({ message, retry }: { message: string; retry: () => Promise<v
   )
 }
 
+/** A lixeira: enquanto a lista não chega, o mesmo "carregando" (ou o erro) das outras telas. */
+function TrashPage({ onSpaceRestored }: { onSpaceRestored: () => Promise<void> }) {
+  const { items, ...trash } = useTrash()
+  if (!items) return trash.error ? <LoadError message={trash.error} retry={trash.reload} /> : <Loading />
+  return <Trash trash={{ ...trash, items }} onSpaceRestored={onSpaceRestored} />
+}
+
 function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
-  space: Space; spaces: Space[]; route: Route; creating: boolean; onCreated: () => void; onMissing: () => void
+  space: Space; spaces: Space[]; route: Route; creating: 'task' | 'doc' | null; onCreated: () => void; onMissing: () => void
 }) {
   const { data, ...actions } = useSpaceStore(space.id)
-  const { missing, error, reload } = actions
+  const { missing, error, reload, createDoc } = actions
+  // "Novo doc" da paleta: cria e abre, como o botão da aba Docs. Espera o espaço carregar.
+  const loaded = Boolean(data)
+  useEffect(() => {
+    if (creating !== 'doc' || !loaded) return
+    onCreated()
+    void createDoc({ title: 'Sem título' }).then((doc) => doc && go({ spaceId: space.id, tab: 'docs', itemId: doc.id }))
+    // Só quando o pedido chega: createDoc e onCreated mudam de identidade a cada desenho.
+  }, [creating, loaded])
   // Excluído em outro aparelho: com a lista de espaços em dia, o Shell abre outro em vez de a tela ficar vazia.
   useEffect(() => {
     if (missing) onMissing()
@@ -414,17 +477,27 @@ function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
   useEffect(() => {
     document.title = title
   }, [title])
-  // Link para tarefa que não existe mais (excluída, ou levada para outro espaço): avisa e tira o item do endereço.
-  // Espera um instante: a tarefa recém-criada pode chegar ao endereço um desenho antes de chegar aos dados.
-  const gone = Boolean(data) && onTasks && route.itemId !== null && !task
+  // A tarefa do endereço não está nos dados desta tela. Espera um instante (a recém-criada pode chegar ao endereço um
+  // desenho antes de chegar aos dados) e relê o espaço: ela pode ter sido criada em outro aparelho, e a busca, que
+  // pergunta ao servidor, a acha. Só se continuar faltando (excluída, ou levada para outro espaço) avisa e tira o item
+  // do endereço. `checked` = o id que já foi conferido com o servidor.
+  const absent = Boolean(data) && onTasks && route.itemId !== null && !task
+  const [checked, setChecked] = useState<number | null>(null)
+  const gone = absent && checked === route.itemId
   useEffect(() => {
-    if (!gone) return
+    if (!absent) return
+    const id = route.itemId
+    let live = true
     const timer = setTimeout(() => {
+      if (!gone) return void reload().then(() => live && setChecked(id))
       toast('Esta tarefa não existe mais.')
       go({ spaceId: space.id, tab: route.tab }, { replace: true })
-    }, 200)
-    return () => clearTimeout(timer)
-  }, [gone, space.id, route.tab])
+    }, gone ? 0 : 200)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [absent, gone, route.itemId, space.id, route.tab])
   if (!data) return error ? <LoadError message={error} retry={reload} /> : <Loading />
   const store: SpaceStore = { ...actions, data }
   const taskView: TaskViewProps = { store, tasks: shown, filtering: isFiltering(filter), onTag }
@@ -446,7 +519,7 @@ function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
         views[route.tab]()
       )}
       {task && <TaskPanel key={task.id} store={store} task={task} onClose={() => closeItem(route)} />}
-      {creating && <NewTask store={store} spaces={spaces} onClose={onCreated} />}
+      {creating === 'task' && <NewTask store={store} spaces={spaces} onClose={onCreated} />}
     </>
   )
 }

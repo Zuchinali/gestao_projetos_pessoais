@@ -1,24 +1,31 @@
 import { useSyncExternalStore } from 'react'
+import type { TrashKind } from '../shared/types.ts'
 import { leaveField } from './api.ts'
 
 export const TABS = ['quadro', 'gantt', 'docs', 'bookmarks'] as const
 export type Tab = (typeof TABS)[number]
 
-/** #/e/<espaço>/<aba>/<item>: o item é a tarefa (quadro, gantt) ou o doc (docs) aberto. */
-export type Route = { spaceId: number | null; tab: Tab; itemId: number | null }
+/** As telas que não são de um espaço: #/lixeira. */
+export const PAGES = ['lixeira'] as const
+export type Page = (typeof PAGES)[number]
+
+/** #/e/<espaço>/<aba>/<item>: o item é a tarefa (quadro, gantt) ou o doc (docs) aberto. Ou #/<página>, sem espaço. */
+export type Route = { page: Page | null; spaceId: number | null; tab: Tab; itemId: number | null }
 
 const num = (s: string | undefined) => (s && /^\d+$/.test(s) ? Number(s) : null)
 
 export function parse(hash: string): Route {
   const [, e, space, tab, item] = hash.replace(/^#/, '').split('/')
   return {
+    page: PAGES.find((p) => p === e) ?? null,
     spaceId: e === 'e' ? num(space) : null,
     tab: TABS.find((t) => t === tab) ?? 'quadro',
     itemId: num(item),
   }
 }
 
-export function href({ spaceId, tab, itemId }: Partial<Route>): string {
+export function href({ page, spaceId, tab, itemId }: Partial<Route>): string {
+  if (page) return `#/${page}`
   if (!spaceId) return '#/'
   // Id negativo é de tarefa ainda não gravada (LocalTask em store.ts): não tem endereço, e por isso não abre.
   return `#/e/${spaceId}/${tab ?? 'quadro'}${itemId && itemId > 0 ? `/${itemId}` : ''}`
@@ -28,15 +35,27 @@ export function go(route: Partial<Route>, opts: { replace?: boolean } = {}) {
   const url = href(route)
   if (url === location.hash) return
   if (opts.replace) history.replaceState(null, '', url)
-  else history.pushState({ opened: true }, '', url)
+  // `from`: de onde se veio, para closeItem saber se a entrada anterior do histórico é a lista do item.
+  else history.pushState({ opened: true, from: location.hash }, '', url)
   dispatchEvent(new HashChangeEvent('hashchange'))
 }
 
-/** Fecha o item aberto. Se foi aberto por go(), sai também do histórico, para o Voltar não passar por ele de novo. */
+/** Onde abre um resultado da busca ou um item que voltou da lixeira. Bookmark, coluna e espaço não têm endereço próprio. */
+export const itemRoute = (kind: TrashKind, spaceId: number, id: number): Partial<Route> =>
+  kind === 'task' ? { spaceId, tab: 'quadro', itemId: id }
+  : kind === 'doc' ? { spaceId, tab: 'docs', itemId: id }
+  : kind === 'bookmark' ? { spaceId, tab: 'bookmarks' }
+  : { spaceId }
+
+/**
+ * Fecha o item aberto e fica na lista dele. Se foi aberto por go() a partir dessa lista, sai também do histórico, para o
+ * Voltar não passar por ele de novo. Aberto de outra tela (busca, "Abrir" da Lixeira), a entrada anterior é essa outra
+ * tela: o item só dá lugar à lista, e é o Voltar que leva para lá.
+ */
 export function closeItem({ spaceId, tab }: Route) {
-  const opened = history.state?.opened
+  const fromList = history.state?.opened && history.state.from === href({ spaceId, tab })
   go({ spaceId, tab }, { replace: true })
-  if (opened) history.back()
+  if (fromList) history.back()
 }
 
 // Registrado antes do React: o campo em edição grava enquanto a tela dele ainda existe.
