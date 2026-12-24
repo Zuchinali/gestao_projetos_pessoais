@@ -1,0 +1,161 @@
+// Banco de mentira para a cópia de teste e para as medições: npm run semear -- caminho/novo.db [--tarefas 1000]
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { parseArgs } from 'node:util'
+import { createApi } from '../server/api.ts'
+import { openDb } from '../server/db.ts'
+import { PALETTE, type SpaceData } from '../shared/types.ts'
+
+// O primeiro espaço é o grande: fica com cerca de 60% das tarefas, metade do total na primeira coluna.
+// O ícone é a chave que a tela troca por um desenho (ICONS em src/App.tsx).
+const ESPACOS: [nome: string, icone: string, colunas: string[]][] = [
+  ['Trabalho', '💼', ['Em revisão', 'Bloqueado']],
+  ['Casa', '🏠', ['Esperando orçamento']],
+  ['Estudos', '📚', ['Revisar depois']],
+  ['Finanças', '💰', ['Aguardando resposta', 'Algum dia']],
+  ['Lançamento do app', '🚀', ['Em teste']],
+]
+const VERBOS = [
+  'Revisar', 'Escrever', 'Agendar', 'Comprar', 'Corrigir', 'Planejar', 'Enviar', 'Organizar', 'Atualizar', 'Pesquisar',
+  'Testar', 'Ligar para confirmar', 'Fechar', 'Preparar',
+]
+const OBJETOS = [
+  'o relatório mensal', 'a proposta do cliente', 'o orçamento da reforma', 'as passagens', 'a apresentação',
+  'o contrato de aluguel', 'a lista de compras', 'o backup das fotos', 'a planilha de gastos', 'o resumo do capítulo',
+  'a página inicial', 'o formulário de cadastro', 'a reunião de equipe', 'os boletos', 'o plano de estudos',
+  'a documentação da API',
+]
+const COMPLEMENTOS = [
+  '', '', '', ' antes da reunião', ' com a Marina', ' até sexta', ' (segunda versão)',
+  ' e mandar para aprovação do time inteiro antes do fechamento do trimestre',
+]
+const ETIQUETAS = [
+  'urgente', 'casa', 'cliente', 'ideia', 'bug', 'financeiro', 'leitura', 'saúde', 'reunião', 'pesquisa', 'viagem', 'rotina',
+]
+const FRASES = [
+  'O prazo combinado continua valendo, mas depende da resposta do fornecedor.',
+  'Vale conferir os números **antes** de mandar para alguém.',
+  'A versão anterior está guardada na pasta de arquivo, caso precise voltar.',
+  'Ficou decidido que a parte visual entra só na segunda etapa.',
+  'Ninguém lembrou de avisar o financeiro, então isso entra na lista de hoje.',
+  'O teste com `dados reais` mostrou dois casos que o plano não cobria.',
+  'Mais detalhes em [anotações da semana](https://notas.example/semana).',
+  'Se sobrar tempo, dá para adiantar o que estava previsto para o mês que vem.',
+]
+const TIPOS_DE_DOC = ['Ata sobre', 'Notas sobre', 'Guia para', 'Ideias para', 'Checklist para', 'Rascunho sobre']
+const TEMAS = [
+  'orçamento doméstico', 'atalhos de teclado', 'gráfico de Gantt', 'método Kanban', 'escrita em Markdown',
+  'reforma de cozinha', 'planejamento de viagem', 'estudo espaçado', 'revisão de código', 'investimentos de baixo risco',
+]
+// Domínios reservados (.example): a tela busca o favicon de cada link e a cópia de teste não deve bater em site de verdade.
+const SITES = ['docs.exemplo.example', 'blog.receitas.example', 'noticias.example', 'wiki.estudos.example', 'videos.example']
+
+export function seed(db: DatabaseSync, { tarefas = 1000 } = {}) {
+  // Gerador congruente linear com semente fixa: o mesmo banco a cada execução (fora as datas, que giram em torno de hoje).
+  let semente = 20261224
+  const rnd = () => (semente = (Math.imul(semente, 1664525) + 1013904223) >>> 0) / 2 ** 32
+  const int = (n: number) => Math.floor(rnd() * n)
+  const pick = <T>(list: readonly T[]): T => list[int(list.length)]!
+  const chance = (p: number) => rnd() < p
+  const lista = <T>(n: number, item: (i: number) => T) => Array.from({ length: n }, (_, i) => item(i))
+
+  const hoje = Date.now()
+  const dia = (n: number) => new Date(hoje + n * 864e5).toISOString().slice(0, 10)
+  const acao = () => `${pick(VERBOS)} ${pick(OBJETOS)}`
+
+  function markdown(tamanho: number) {
+    let md = ''
+    while (md.length < tamanho) {
+      md += [
+        () => `## ${acao()}\n\n`,
+        () => `${lista(2 + int(4), () => pick(FRASES)).join(' ')}\n\n`,
+        () => `${lista(2 + int(4), () => `- ${acao()}`).join('\n')}\n\n`,
+        () => `${lista(2 + int(3), () => `- [${chance(0.5) ? 'x' : ' '}] ${acao()}`).join('\n')}\n\n`,
+        () => `> ${pick(FRASES)}\n\n`,
+        () => '```ts\nconst total = itens.reduce((soma, item) => soma + item.valor, 0)\n```\n\n',
+      ][int(6)]!()
+    }
+    return md
+  }
+
+  // Tudo passa pela API, para o resultado ser sempre um banco que o app aceita.
+  const api = createApi(db)
+  const criar = (tabela: string, body: Record<string, unknown>) =>
+    api('POST', tabela, new URLSearchParams(), body) as { id: number }
+
+  const espacos = ESPACOS.map(([name, icon, colunas], i) => {
+    const { id } = criar('spaces', { name, icon, color: PALETTE[(i + 1) % PALETTE.length] })
+    for (const coluna of colunas) criar('statuses', { space_id: id, name: coluna, color: pick(PALETTE), done: false })
+    const { statuses } = api('GET', `spaces/${id}`, new URLSearchParams(), {}) as SpaceData
+    return { id, colunas: statuses.map((s) => s.id) }
+  })
+
+  for (let i = 0; i < tarefas; i++) {
+    const espaco = i < tarefas * 0.6 ? espacos[0]! : espacos[1 + (i % (espacos.length - 1))]!
+    const inicio = int(61) - 15
+    const comDatas = chance(0.7)
+    criar('tasks', {
+      space_id: espaco.id,
+      status_id: i < tarefas * 0.5 ? espaco.colunas[0] : pick(espaco === espacos[0] ? espaco.colunas.slice(1) : espaco.colunas),
+      title: acao() + pick(COMPLEMENTOS),
+      description: chance(0.4) ? markdown(80 + int(600)) : '',
+      priority: int(5),
+      start_date: comDatas && chance(0.8) ? dia(inicio) : null,
+      due_date: comDatas ? dia(inicio + int(15)) : null,
+      tags: lista(int(4), () => pick(ETIQUETAS)),
+      subtasks: chance(0.3) ? lista(1 + int(6), (j) => ({ id: `s${j}`, title: acao(), done: chance(0.4) })) : [],
+    })
+  }
+
+  for (let i = 0; i < 50; i++) {
+    criar('docs', {
+      space_id: espacos[i % espacos.length]!.id,
+      title: i ? `${pick(TIPOS_DE_DOC)} ${pick(TEMAS)}` : 'Manual completo (doc grande)',
+      content: markdown(i ? Math.floor(rnd() ** 3 * 20_000) : 50_000),
+    })
+  }
+
+  for (let i = 0; i < 40; i++) {
+    criar('bookmarks', {
+      space_id: espacos[i % espacos.length]!.id,
+      url: `https://${pick(SITES)}/artigo-${i + 1}`,
+      title: `${pick(['Guia de', 'Como fazer', 'Referência de', 'Vídeo sobre', 'Artigo sobre'])} ${pick(TEMAS)}`,
+      description: chance(0.5) ? pick(FRASES) : '',
+    })
+  }
+
+  const contar = (tabela: string) => (db.prepare(`SELECT count(*) AS n FROM ${tabela}`).get() as { n: number }).n
+  return {
+    espacos: contar('spaces'),
+    colunas: contar('statuses'),
+    tarefas: contar('tasks'),
+    docs: contar('docs'),
+    bookmarks: contar('bookmarks'),
+  }
+}
+
+if (import.meta.main) {
+  const sair = (msg: string): never => {
+    console.error(msg)
+    process.exit(1)
+  }
+  const uso = 'Uso: npm run semear -- caminho/novo.db [--tarefas 1000]'
+  const args = (() => {
+    try {
+      return parseArgs({ allowPositionals: true, options: { tarefas: { type: 'string', default: '1000' } } })
+    } catch {
+      return sair(uso)
+    }
+  })()
+  if (args.positionals.length !== 1 || !/^\d{1,6}$/.test(args.values.tarefas)) sair(uso)
+  const caminho = resolve(args.positionals[0]!)
+  if (existsSync(caminho)) sair('Este arquivo já existe: escolha outro caminho. O semear nunca escreve sobre um banco.')
+  if (caminho.toLowerCase().split(/[\\/]/).slice(0, -1).includes('data')) {
+    sair('Este caminho fica dentro de uma pasta chamada data, onde moram os dados de verdade: escolha outro lugar.')
+  }
+  const db = openDb(caminho)
+  const c = seed(db, { tarefas: Number(args.values.tarefas) })
+  db.close() // junta o -wal no arquivo, que assim pode ser copiado sozinho
+  console.log(`${caminho}: ${c.espacos} espaços, ${c.colunas} colunas, ${c.tarefas} tarefas, ${c.docs} docs, ${c.bookmarks} bookmarks.`)
+}

@@ -1,14 +1,18 @@
 import {
-  ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, ChartNoAxesGantt, CircleDollarSign, Download, Dumbbell, FileText,
-  FolderPlus, Gamepad2, Heart, House, LibraryBig, Lightbulb, LogOut, MenuIcon, MoreHorizontal, Palette, Pencil, Plane, Plus,
-  Rocket, ShoppingCart, Sprout, SquareKanban, Target, Trash2, Wrench, type LucideIcon,
+  ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, ChartNoAxesGantt, CircleDollarSign, CloudAlert, Download, Dumbbell,
+  FileText, FolderPlus, Gamepad2, Heart, House, LibraryBig, Lightbulb, LogOut, MenuIcon, MoreHorizontal, Palette, Pencil, Plane,
+  Plus, Rocket, RotateCw, ShoppingCart, Sprout, SquareKanban, Target, Trash2, Wrench, type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import type { Space } from '../shared/types.ts'
 import { login, logout, useNet } from './api.ts'
+import { today } from './dates.ts'
 import { closeItem, go, href, TABS, useRoute, type Route, type Tab } from './router.ts'
 import { useSpaces, useSpaceStore, type SpaceStore } from './store.ts'
-import { ColorPicker, colorVar, confirmDialog, Dialog, EmptyState, Field, IconButton, Menu, nextColor, Overlays, reopen, SaveState, ThemeToggle } from './ui.tsx'
+import {
+  ColorPicker, colorVar, confirmDialog, Dialog, EmptyState, Field, IconButton, Menu, nextColor, Overlays, recall, remember, reopen,
+  SaveState, ThemeToggle,
+} from './ui.tsx'
 import { Board } from './views/Board.tsx'
 import { Bookmarks } from './views/Bookmarks.tsx'
 import { Docs } from './views/Docs.tsx'
@@ -71,7 +75,7 @@ function Login() {
 
 function Shell() {
   const route = useRoute()
-  const { spaces, create, update, move, remove } = useSpaces()
+  const { spaces, error, reload, create, update, move, remove } = useSpaces()
   const [editing, setEditing] = useState<Space | 'new' | null>(null)
   const [drawer, setDrawer] = useState(false)
   const space = spaces?.find((s) => s.id === route.spaceId)
@@ -79,8 +83,8 @@ function Shell() {
   // Sem espaço na URL (ou um que não existe mais): abre o último usado, ou o primeiro.
   useEffect(() => {
     if (!spaces) return
-    if (space) return localStorage.setItem(LAST_SPACE, String(space.id))
-    const last = Number(localStorage.getItem(LAST_SPACE))
+    if (space) return remember(LAST_SPACE, String(space.id))
+    const last = Number(recall(LAST_SPACE))
     const target = spaces.find((s) => s.id === last) ?? spaces[0]
     go(target ? { spaceId: target.id } : {}, { replace: true })
   }, [spaces, space])
@@ -146,7 +150,7 @@ function Shell() {
           ))}
         </ul>
         <div className="sidebar-foot">
-          <a className="btn btn-ghost" href="/api/backup" download><Download size={16} /> Baixar backup</a>
+          <a className="btn btn-ghost" href="/api/backup" download={`projetos-${today()}.db`}><Download size={16} /> Baixar backup</a>
           <button type="button" className="btn btn-ghost" onClick={logout}><LogOut size={16} /> Sair</button>
         </div>
       </nav>
@@ -178,9 +182,11 @@ function Shell() {
         </header>
         <div className="view">
           {space ? (
-            <SpaceView key={space.id} spaceId={space.id} route={route} />
+            <SpaceView key={space.id} spaceId={space.id} route={route} onMissing={reload} />
+          ) : !spaces ? (
+            error && <LoadError message={error} retry={reload} />
           ) : (
-            spaces?.length === 0 && (
+            spaces.length === 0 && (
               <EmptyState icon={<FolderPlus size={24} />} title="Crie seu primeiro espaço">
                 <p>Um espaço reúne o quadro, o Gantt, os docs e os bookmarks de um projeto ou de uma área da sua vida.</p>
                 <button type="button" className="btn btn-primary" onClick={() => setEditing('new')}><Plus size={16} /> Novo espaço</button>
@@ -195,9 +201,35 @@ function Shell() {
   )
 }
 
-function SpaceView({ spaceId, route }: { spaceId: number; route: Route }) {
+/** A leitura falhou e não há nada para mostrar: diz o motivo e deixa tentar de novo, em vez de a tela ficar vazia. */
+function LoadError({ message, retry }: { message: string; retry: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <div role="alert">
+      <EmptyState icon={<CloudAlert size={24} />} title="Não foi possível carregar.">
+        <p>{message}</p>
+        <button
+          type="button" className="btn btn-primary" disabled={busy}
+          onClick={() => {
+            setBusy(true)
+            void retry().finally(() => setBusy(false))
+          }}
+        >
+          <RotateCw size={16} /> {busy ? 'Tentando…' : 'Tentar de novo'}
+        </button>
+      </EmptyState>
+    </div>
+  )
+}
+
+function SpaceView({ spaceId, route, onMissing }: { spaceId: number; route: Route; onMissing: () => void }) {
   const { data, ...actions } = useSpaceStore(spaceId)
-  if (!data) return null
+  const { missing, error, reload } = actions
+  // Excluído em outro aparelho: com a lista de espaços em dia, o Shell abre outro em vez de a tela ficar vazia.
+  useEffect(() => {
+    if (missing) onMissing()
+  }, [missing, onMissing])
+  if (!data) return error ? <LoadError message={error} retry={reload} /> : null
   const store: SpaceStore = { ...actions, data }
   const task = data.tasks.find((t) => t.id === route.itemId)
   const views = {

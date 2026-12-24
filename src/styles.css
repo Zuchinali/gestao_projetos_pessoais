@@ -140,6 +140,9 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .empty { display: grid; justify-items: center; align-content: center; gap: 10px; min-height: 320px; padding: 32px 20px; text-align: center; color: var(--ink-dim); }
 .empty h2 { color: var(--ink); font-size: 20px; text-wrap: balance; }
 .empty p { max-width: 42ch; }
+/* Texto de erro para copiar: um clique seleciona tudo. */
+.error-text { max-width: min(72ch, 100%); max-height: 40vh; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-inset); color: var(--ink); font: 400 12px/1.5 var(--font-mono); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.crash { display: grid; align-content: center; min-height: 100%; }
 
 /* Texto de Markdown já convertido (Docs e descrição da tarefa). */
 .md { overflow-wrap: anywhere; line-height: 1.65; }
@@ -190,6 +193,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .tab[aria-current]::after { content: ''; position: absolute; inset: auto 8px -1px; height: 2px; background: var(--accent); }
 .save-state { margin-left: auto; color: var(--ink-dim); font: 400 12px/1.4 var(--font-mono); white-space: nowrap; }
 .save-state.offline { color: var(--danger); font-weight: 600; }
+/* Aviso longo: quebra em linhas em vez de empurrar as abas. */
+.save-state.full { max-width: min(36ch, 45%); line-height: 1.25; text-align: right; white-space: normal; }
 .view { min-width: 0; min-height: 0; overflow: auto; }
 .menu-toggle, .scrim { display: none; }
 .icon-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }

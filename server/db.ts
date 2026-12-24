@@ -1,9 +1,9 @@
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 // Cada item é uma migração; nunca edite uma já publicada, acrescente outra no fim.
-const MIGRATIONS = [
+export const MIGRATIONS: readonly string[] = [
   `
   CREATE TABLE spaces (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -67,15 +67,68 @@ const MIGRATIONS = [
   `,
 ]
 
-export function openDb(path: string): DatabaseSync {
+export const SCHEMA_VERSION = MIGRATIONS.length
+
+export function openDb(path: string, migrations: readonly string[] = MIGRATIONS): DatabaseSync {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
   const db = new DatabaseSync(path)
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;')
-  const { user_version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
-  for (let v = user_version; v < MIGRATIONS.length; v++) {
-    tx(db, () => db.exec(`${MIGRATIONS[v]}; PRAGMA user_version = ${v + 1};`))
+  try {
+    const { user_version: atual } = db.prepare('PRAGMA user_version').get() as { user_version: number }
+    const destino = migrations.length
+    // Antes de qualquer escrita: um app antigo não mexe em banco que não entende.
+    if (atual > destino) {
+      throw new Error(
+        `Este banco é de uma versão mais nova do app (banco v${atual}, app v${destino}). Atualize o app antes de abrir.`,
+      )
+    }
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
+    if (atual > 0 && atual < destino && path !== ':memory:') copiarAntes(db, path, destino)
+    // Com as chaves ligadas, recriar uma tabela pai apaga as filhas em cascata, sem erro.
+    // Este PRAGMA não tem efeito dentro de transação, por isso fica fora dela.
+    db.exec('PRAGMA foreign_keys = OFF')
+    try {
+      // Uma transação só para todas as pendentes: se qualquer uma falha, o banco fica na versão em que estava.
+      tx(db, () => {
+        // Relida já com a trava: outro processo pode ter migrado entre a primeira leitura e o BEGIN.
+        const { user_version: travada } = db.prepare('PRAGMA user_version').get() as { user_version: number }
+        for (let v = travada; v < destino; v++) {
+          db.exec(migrations[v])
+          const orfas = db.prepare('PRAGMA foreign_key_check').all() as { table: string }[]
+          if (orfas.length) {
+            const tabelas = [...new Set(orfas.map((o) => o.table))].join(', ')
+            throw new Error(`A migração v${v + 1} deixaria ${orfas.length} linha(s) sem dono em: ${tabelas}. Nada foi alterado.`)
+          }
+          db.exec(`PRAGMA user_version = ${v + 1}`)
+        }
+      })
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON')
+    }
+    return db
+  } catch (err) {
+    db.close()
+    throw err
   }
-  return db
+}
+
+// Cópia inteira do banco antes de migrar, ao lado dele: <nome>.antes-v<destino>-<quando>.db. Ficam as 3 mais novas.
+// Cada tentativa faz a sua: uma cópia de tentativa anterior pode ser de antes de dados que entraram depois.
+function copiarAntes(db: DatabaseSync, path: string, destino: number, agora = new Date()) {
+  const dir = dirname(path)
+  const prefixo = `${basename(path, '.db')}.antes-v`
+  const quando = agora.toISOString().replace(/\D/g, '') // AAAAMMDDHHMMSSmmm: em ordem alfabética, é ordem de tempo
+  const copia = `${prefixo}${destino}-${quando}.db`
+  // Grava com outro nome e renomeia: uma queda no meio não deixa cópia pela metade com cara de boa.
+  const tmp = join(dir, `${copia}.tmp`)
+  rmSync(tmp, { force: true })
+  db.prepare('VACUUM INTO ?').run(tmp)
+  renameSync(tmp, join(dir, copia))
+  const momento = (f: string) => f.slice(f.lastIndexOf('-'))
+  readdirSync(dir)
+    .filter((f) => f.startsWith(prefixo) && /^\d+-\d{17}\.db$/.test(f.slice(prefixo.length)))
+    .sort((a, b) => momento(b).localeCompare(momento(a)))
+    .slice(3)
+    .forEach((f) => rmSync(join(dir, f), { force: true }))
 }
 
 export function tx<T>(db: DatabaseSync, fn: () => T): T {

@@ -11,7 +11,7 @@ import {
 } from '../gantt-math.ts'
 import { go, href } from '../router.ts'
 import type { SpaceStore } from '../store.ts'
-import { colorVar, EmptyState } from '../ui.tsx'
+import { colorVar, EmptyState, recall, remember } from '../ui.tsx'
 import './Gantt.css'
 
 const ZOOMS: { value: Zoom; label: string; px: number }[] = [
@@ -74,7 +74,7 @@ export function Gantt({ store }: { store: SpaceStore }) {
 function Chart({ store, byStatus, dated, undated }: {
   store: SpaceStore; byStatus: Map<number, Status>; dated: { task: Task; span: Span }[]; undated: Task[]
 }) {
-  const [zoom, setZoom] = useState<Zoom>(() => ZOOMS.find((z) => z.value === localStorage.getItem(ZOOM_KEY))?.value ?? 'week')
+  const [zoom, setZoom] = useState<Zoom>(() => ZOOMS.find((z) => z.value === recall(ZOOM_KEY))?.value ?? 'week')
   const px = ZOOMS.find((z) => z.value === zoom)!.px
   const now = toDay(today())
   /** Dia que fica no centro ao trocar o zoom. */
@@ -173,7 +173,7 @@ function Chart({ store, byStatus, dated, undated }: {
   function changeZoom(next: Zoom) {
     setCenter(start + (box.current!.scrollLeft + width / 2) / px)
     setZoom(next)
-    localStorage.setItem(ZOOM_KEY, next)
+    remember(ZOOM_KEY, next)
   }
   function goToday() {
     box.current!.scrollTo({

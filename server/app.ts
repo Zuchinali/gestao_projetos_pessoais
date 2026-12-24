@@ -7,6 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { gzipSync } from 'node:zlib'
 import { createApi, HttpError } from './api.ts'
 import { COOKIE, createAuth } from './auth.ts'
+import { backupTo } from './backup.ts'
 
 const MAX_BODY = 9_000_000 // um doc de 2 milhões de caracteres acentuados ainda cabe
 const MAX_LOGIN = 10_000
@@ -63,13 +64,12 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
   async function backup(res: ServerResponse) {
     const tmp = join(tmpdir(), `projetos-${randomUUID()}.db`)
     try {
-      db.prepare('VACUUM INTO ?').run(tmp)
+      backupTo(db, tmp)
       const data = await readFile(tmp)
-      const day = new Date().toISOString().slice(0, 10)
       res.writeHead(200, {
         ...HEADERS,
         'Content-Type': 'application/vnd.sqlite3',
-        'Content-Disposition': `attachment; filename="projetos-${day}.db"`,
+        'Content-Disposition': 'attachment', // o nome, com a data do aparelho, quem dá é a tela
         'Cache-Control': 'no-store',
       })
       res.end(data)

@@ -16,7 +16,7 @@ import {
 } from '../md-edit.ts'
 import { go, href } from '../router.ts'
 import { copyTitle, type SpaceStore } from '../store.ts'
-import { confirmDialog, EmptyState, IconButton, Menu, toast } from '../ui.tsx'
+import { confirmDialog, EmptyState, IconButton, Menu, recall, remember, toast } from '../ui.tsx'
 import { copyText } from './Bookmarks.tsx'
 import './Docs.css'
 
@@ -372,12 +372,12 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
 
   const canSplit = useMedia('(min-width: 1100px)')
   const [savedMode, setSavedMode] = useState<Mode>(() => {
-    const stored = MODES.find((m) => m.value === localStorage.getItem(MODE_KEY))?.value ?? 'edit'
+    const stored = MODES.find((m) => m.value === recall(MODE_KEY))?.value ?? 'edit'
     return isNew && stored === 'view' ? 'edit' : stored
   })
   const mode = savedMode === 'split' && !canSplit ? 'edit' : savedMode
   const pickMode = (next: Mode) => {
-    localStorage.setItem(MODE_KEY, next)
+    remember(MODE_KEY, next)
     setSavedMode(next)
   }
 

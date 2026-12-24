@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Bookmark, Doc, DocMeta, Space, SpaceData, Status, Task } from '../shared/types.ts'
 import { ApiError, pendingWrites, read, resumeWrites, write, writesIdle } from './api.ts'
+import { moveBefore } from './order.ts'
 import { toast } from './ui.tsx'
 
 /** O texto de um doc que não pôde entrar no original vira uma cópia, em vez de se perder. */
@@ -24,6 +25,7 @@ type New<T, Optional extends keyof T = never> = Omit<T, 'id' | 'space_id' | 'pos
 function useResource<T>(path: string) {
   const [data, setData] = useState<T | null>(null)
   const [missing, setMissing] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const epoch = useRef(0)
   const loadedAt = useRef(0)
 
@@ -35,13 +37,17 @@ function useResource<T>(path: string) {
       try {
         fresh = await read<T>(path)
       } catch (err) {
+        const message = err instanceof Error ? err.message : 'Não deu para carregar.'
         if (err instanceof ApiError && err.status === 404) setMissing(true)
-        else toast(err instanceof Error ? err.message : 'Não deu para carregar.', 'error')
+        // Com dados na tela, basta o aviso. Sem eles a tela ficaria vazia: ela mostra o erro e "Tentar de novo".
+        else if (loadedAt.current) toast(message, 'error')
+        else setError(message)
         return
       }
       // Houve gravação enquanto a leitura viajava: esta resposta já nasceu velha.
       if (pendingWrites() > 0 || epoch.current !== before) continue
       loadedAt.current = Date.now()
+      setError(null)
       setData(fresh)
       return
     }
@@ -78,28 +84,23 @@ function useResource<T>(path: string) {
     [reload],
   )
 
-  return { data, missing, reload, mutate }
+  return { data, missing, error, reload, mutate }
 }
 
 const patchById = <T extends { id: number }>(list: T[], id: number, patch: Partial<NoInfer<T>>) =>
   list.map((x) => (x.id === id ? { ...x, ...patch } : x))
 const without = <T extends { id: number }>(list: T[], id: number) => list.filter((x) => x.id !== id)
 
-/** Tira o item da lista e o põe antes de `beforeId` (ou no fim). */
-export function moveBefore<T extends { id: number }>(list: T[], id: number, beforeId: number | null, patch?: Partial<NoInfer<T>>): T[] {
-  const item = list.find((x) => x.id === id)
-  if (!item || id === beforeId) return list
-  const rest = without(list, id)
-  const at = beforeId === null ? -1 : rest.findIndex((x) => x.id === beforeId)
-  rest.splice(at < 0 ? rest.length : at, 0, { ...item, ...patch })
-  return rest
-}
+export { moveBefore } // o Quadro ainda importa daqui
 
 export function useSpaces() {
-  const { data, mutate } = useResource<Space[]>('spaces')
+  const { data, error, reload, mutate } = useResource<Space[]>('spaces')
   return useMemo(
     () => ({
       spaces: data,
+      /** A lista não carregou e não há o que mostrar: a tela oferece `reload`. */
+      error,
+      reload,
       create: (body: New<Space>) =>
         mutate(null, () => write<Space>('POST', 'spaces', () => body), (d, r) => [...d, r]),
       update: (id: number, patch: Partial<New<Space>>) =>
@@ -108,7 +109,7 @@ export function useSpaces() {
         mutate((d) => moveBefore(d, id, beforeId), () => write('POST', `spaces/${id}/move`, () => ({ before_id: beforeId }))),
       remove: (id: number) => mutate((d) => without(d, id), () => write('DELETE', `spaces/${id}`)),
     }),
-    [data, mutate],
+    [data, error, reload, mutate],
   )
 }
 
@@ -116,7 +117,7 @@ export type SaveDocResult = { ok: true } | { ok: false; conflict: Doc | null }
 
 /** Um espaço aberto. Todas as telas leem `data` e gravam por aqui; as ações nunca lançam erro (o aviso já aparece). */
 export function useSpaceStore(spaceId: number) {
-  const { data, missing, reload, mutate } = useResource<SpaceData>(`spaces/${spaceId}`)
+  const { data, missing, error, reload, mutate } = useResource<SpaceData>(`spaces/${spaceId}`)
   // Versão de cada doc que ESTA tela conhece. Só muda ao carregar o conteúdo ou ao salvar; nunca pela lista,
   // senão uma edição feita em outro aparelho seria sobrescrita sem aviso.
   const revs = useRef(new Map<number, number>())
@@ -129,7 +130,10 @@ export function useSpaceStore(spaceId: number) {
     return {
       spaceId,
       data,
+      /** O espaço foi excluído (em outro aparelho, por exemplo). */
       missing,
+      /** O espaço não carregou e não há o que mostrar: a tela oferece `reload`. */
+      error,
 
       /** Cria no fim da coluna. undefined = o servidor recusou. */
       createTask: (body: Pick<Task, 'status_id' | 'title'> & Partial<New<Task>>) =>
@@ -227,7 +231,7 @@ export function useSpaceStore(spaceId: number) {
         mutate((d) => ({ ...d, bookmarks: without(d.bookmarks, id) }), () => write('DELETE', `bookmarks/${id}`)),
       reload,
     }
-  }, [spaceId, data, missing, reload, mutate])
+  }, [spaceId, data, missing, error, reload, mutate])
 }
 
 /** O que as telas recebem: o espaço já carregado. */

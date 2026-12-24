@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { seed } from '../scripts/semear.ts'
+import { createApi } from '../server/api.ts'
+import { openDb } from '../server/db.ts'
+import type { Doc, Space, SpaceData } from '../shared/types.ts'
+
+test('semear cria um banco válido com a distribuição pedida', () => {
+  const db = openDb(':memory:')
+  const contagens = seed(db, { tarefas: 60 })
+  assert.deepEqual(contagens, { espacos: 5, colunas: 22, tarefas: 60, docs: 50, bookmarks: 40 })
+
+  const api = createApi(db)
+  const get = (path: string) => api('GET', path, new URLSearchParams(), {})
+  const espacos = (get('spaces') as Space[]).map((s) => get(`spaces/${s.id}`) as SpaceData)
+  assert.deepEqual(espacos.map((e) => e.tasks.length), [36, 6, 6, 6, 6])
+
+  const grande = espacos[0]!
+  assert.equal(grande.tasks.filter((t) => t.status_id === grande.statuses[0]!.id).length, 30, 'metade do total numa coluna só')
+
+  const tarefas = espacos.flatMap((e) => e.tasks)
+  const etiquetas = new Set(tarefas.flatMap((t) => t.tags))
+  assert.ok(etiquetas.size > 1 && etiquetas.size <= 12, `etiquetas: ${etiquetas.size}`)
+  const comPrazo = tarefas.filter((t) => t.due_date).length
+  assert.ok(comPrazo > 30 && comPrazo < 55, `com prazo: ${comPrazo}`)
+  assert.ok(tarefas.some((t) => t.due_date && !t.start_date), 'alguma só com prazo')
+  assert.ok(tarefas.some((t) => t.subtasks.length) && tarefas.some((t) => t.description), 'subtarefas e descrição em parte delas')
+
+  const tamanhos = espacos.flatMap((e) => e.docs).map((d) => (get(`docs/${d.id}`) as Doc).content.length)
+  assert.ok(Math.max(...tamanhos) >= 50_000 && Math.max(...tamanhos) < 51_000, `maior doc: ${Math.max(...tamanhos)}`)
+})
+
+test('semear dá o mesmo resultado a cada execução', () => {
+  const tarefas = () => {
+    const db = openDb(':memory:')
+    seed(db, { tarefas: 20 })
+    return db.prepare('SELECT title, priority, tags, subtasks FROM tasks ORDER BY id').all()
+  }
+  assert.deepEqual(tarefas(), tarefas())
+})
+
+test('a linha de comando cria o arquivo e nunca escreve sobre um banco', () => {
+  const pasta = mkdtempSync(join(tmpdir(), 'semear-'))
+  const semear = (...args: string[]) =>
+    spawnSync(process.execPath, [join(import.meta.dirname, '../scripts/semear.ts'), ...args], { encoding: 'utf8' })
+  try {
+    const arquivo = join(pasta, 'novo.db')
+    const criou = semear(arquivo, '--tarefas', '20')
+    assert.equal(criou.status, 0, criou.stderr)
+    assert.match(criou.stdout, /5 espaços, 22 colunas, 20 tarefas, 50 docs, 40 bookmarks/)
+
+    const antes = readFileSync(arquivo)
+    const repetiu = semear(arquivo)
+    assert.equal(repetiu.status, 1)
+    assert.match(repetiu.stderr, /Este arquivo já existe/)
+    assert.deepEqual(readFileSync(arquivo), antes)
+
+    mkdirSync(join(pasta, 'data'))
+    const emData = semear(join(pasta, 'data', 'outro.db'))
+    assert.equal(emData.status, 1)
+    assert.match(emData.stderr, /pasta chamada data/)
+
+    assert.equal(semear().status, 1)
+    assert.equal(semear(join(pasta, 'x.db'), '--tarefas', 'muitas').status, 1)
+  } finally {
+    rmSync(pasta, { recursive: true, force: true })
+  }
+})

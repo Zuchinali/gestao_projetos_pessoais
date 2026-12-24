@@ -36,6 +36,22 @@ export const PRIORITIES: { value: Priority; label: string; color: string }[] = [
   { value: 0, label: 'Sem prioridade', color: 'var(--ink-faint)' },
 ]
 
+/** localStorage que não derruba a tela: com o armazenamento cheio ou bloqueado, a preferência só não é lembrada. */
+export function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // segue sem lembrar
+  }
+}
+export function recall(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
 export function IconButton({ label, className = '', ...props }: { label: string } & ComponentProps<'button'>) {
   return <button type="button" className={`icon-btn ${className}`} aria-label={label} title={label} {...props} />
 }
@@ -47,7 +63,7 @@ export function ThemeToggle() {
       onClick={() => {
         const { dataset } = document.documentElement
         dataset.theme = dataset.theme === 'light' ? 'dark' : 'light'
-        localStorage.setItem('tema', dataset.theme)
+        remember('tema', dataset.theme)
       }}
     />
   )
@@ -88,7 +104,7 @@ export function ColorPicker({ value, onChange }: { value: string; onChange: (c: 
 }
 
 export function SaveState() {
-  const { pending, offline } = useNet()
+  const { pending, offline, full } = useNet()
   // Só aparece se demorar: piscar "Salvando…" a cada arraste distrai.
   const [slow, setSlow] = useState(false)
   const busy = pending > 0
@@ -97,6 +113,14 @@ export function SaveState() {
     const t = setTimeout(() => setSlow(true), 600)
     return () => clearTimeout(t)
   }, [busy])
+  // O que está na fila só existe nesta aba. Com a rede boa a gravação sai antes de dar tempo de ler: aí o aviso só piscaria.
+  if (full && (offline || slow)) {
+    return (
+      <span key="full" className="save-state offline full" role="alert">
+        Sem espaço neste aparelho: não feche esta aba até a conexão voltar.
+      </span>
+    )
+  }
   return (
     <span className={offline ? 'save-state offline' : 'save-state'} role="status">
       {offline ? (busy ? 'Sem conexão. Salvo assim que voltar.' : 'Sem conexão') : slow ? 'Salvando…' : ''}

@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { createApp } from './app.ts'
+import { startBackups } from './backup.ts'
 import { openDb } from './db.ts'
 
 const password = process.env.APP_PASSWORD ?? ''
@@ -14,7 +15,9 @@ const ipHeader =
   (process.env.FLY_APP_NAME ? 'fly-client-ip' : process.env.RAILWAY_ENVIRONMENT_NAME ? 'x-real-ip' : '')
 
 const port = Number(process.env.PORT ?? 3000)
-const db = openDb(resolve(process.env.DB_PATH ?? 'data/projetos.db'))
+const dbPath = resolve(process.env.DB_PATH ?? 'data/projetos.db')
+const db = openDb(dbPath)
+startBackups(db, dbPath)
 const server = createApp({
   db,
   password,

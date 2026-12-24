@@ -10,9 +10,12 @@ export class ApiError extends Error {
   }
 }
 
-/** Situação da conexão, para a interface mostrar "Salvando…", "Sem conexão" e a tela de senha. */
-export type NetState = { pending: number; offline: boolean; locked: boolean }
-let net: NetState = { pending: 0, offline: false, locked: false }
+/**
+ * Situação da conexão, para a interface mostrar "Salvando…", "Sem conexão" e a tela de senha.
+ * `full`: o aparelho não conseguiu guardar uma gravação que ainda está na fila; ela se perde se a aba fechar agora.
+ */
+export type NetState = { pending: number; offline: boolean; locked: boolean; full: boolean }
+let net: NetState = { pending: 0, offline: false, locked: false, full: false }
 const listeners = new Set<() => void>()
 function setNet(patch: Partial<NetState>) {
   net = { ...net, ...patch }
@@ -22,7 +25,8 @@ const subscribe = (l: () => void) => {
   listeners.add(l)
   return () => void listeners.delete(l)
 }
-export const useNet = () => useSyncExternalStore(subscribe, () => net)
+export const getNet = () => net
+export const useNet = () => useSyncExternalStore(subscribe, getNet)
 export const pendingWrites = () => net.pending
 
 /** Resolve quando a condição valer. */
@@ -47,6 +51,10 @@ async function once(method: string, path: string, body?: unknown, key?: string):
     body: payload,
     // Deixa a gravação terminar mesmo se a aba fechar (o navegador limita a 64 KB).
     keepalive: payload !== undefined && payload.length < 20_000,
+    // Rede que aceita o pedido e nunca responde: desiste, e send() tenta de novo. Texto grande ganha mais prazo.
+    // ponytail: o prazo cobre o pedido inteiro, e a leitura não ganha prazo pelo tamanho; se baixar um espaço ou
+    // um doc grande em rede lenta passar de 30 s, trocar por prazo até o primeiro byte.
+    signal: AbortSignal.timeout(30_000 + Math.round((payload?.length ?? 0) / 5)),
   })
   const data = await res.json().catch((err) => {
     if (res.ok) throw err // resposta cortada no caminho: conta como queda de rede, e send() tenta de novo
@@ -56,9 +64,12 @@ async function once(method: string, path: string, body?: unknown, key?: string):
   return data
 }
 
+// Respostas de servidor reiniciando ou sobrecarregado, e do proxy que fica na frente dele (520 a 524).
+const TRANSIENT = [408, 425, 429, 502, 503, 504, 520, 521, 522, 523, 524]
+
 /**
- * Insiste enquanto o problema for passageiro: sem rede ou servidor reiniciando (tenta de novo) e sessão vencida
- * (espera a senha). Assim nada do que foi digitado se perde. Só erros de verdade chegam a quem chamou.
+ * Insiste enquanto o problema for passageiro: sem rede, prazo estourado ou servidor reiniciando (tenta de novo) e
+ * sessão vencida (espera a senha). Assim nada do que foi digitado se perde. Só erros de verdade chegam a quem chamou.
  */
 async function send<T>(method: string, path: string, body?: unknown, key?: string): Promise<T> {
   for (let wait = 1000; ; wait = Math.min(wait * 2, 15_000)) {
@@ -73,7 +84,7 @@ async function send<T>(method: string, path: string, body?: unknown, key?: strin
         wait = 500
         continue
       }
-      if (err instanceof ApiError && ![502, 503, 504].includes(err.status)) {
+      if (err instanceof ApiError && !TRANSIENT.includes(err.status)) {
         if (net.offline) setNet({ offline: false })
         throw err
       }
@@ -89,18 +100,22 @@ async function send<T>(method: string, path: string, body?: unknown, key?: strin
 export const read = <T>(path: string) => send<T>('GET', path)
 
 type Method = 'POST' | 'PATCH' | 'DELETE'
-export type Saved = { method: Method; path: string; body?: Record<string, unknown> }
+type Body = Record<string, unknown>
+export type Saved = { method: Method; path: string; body?: Body }
+/** `saved` é o que está guardado no aparelho. `body` só existe em gravação feita nesta aba; a retomada não tem. */
+type Queued = { key: string; saved: Saved; body?: () => Body; started?: boolean; run?: Promise<unknown> }
 
 // Cada gravação fica guardada no aparelho até o servidor responder: se a aba for descartada ou o navegador fechar
 // sem conexão, ela é enviada na próxima vez que o app abrir. A chave do item é também a que o servidor reconhece.
 const PREFIX = 'gravacao:'
 let count = 0
 const newKey = () => `${Date.now()}-${String(count++).padStart(6, '0')}-${Math.random().toString(36).slice(2)}`
-function keep(key: string, item: Saved) {
+function keep({ key, saved }: Queued) {
   try {
-    localStorage.setItem(PREFIX + key, JSON.stringify(item))
+    localStorage.setItem(PREFIX + key, JSON.stringify(saved))
   } catch {
     // Sem espaço (doc enorme) ou armazenamento bloqueado: vale só enquanto a aba estiver aberta.
+    if (!net.full) setNet({ full: true })
   }
 }
 const drop = (key: string) => {
@@ -111,24 +126,78 @@ const drop = (key: string) => {
   }
 }
 
+const isDocPatch = ({ method, path }: Saved) => method === 'PATCH' && path.startsWith('docs/')
+
+/** A gravação em envio e as que esperam, na ordem. */
+const queue: Queued[] = []
 let tail: Promise<unknown> = Promise.resolve()
 
-/** Fila única de gravações: uma por vez e na ordem em que você fez. `body` é avaliado de novo na hora do envio. */
-export function write<T>(method: Method, path: string, body?: () => Record<string, unknown>, key = newKey()): Promise<T> {
-  keep(key, { method, path, body: body?.() })
+function enqueue<T>(item: Queued): Promise<T> {
+  const { method, path } = item.saved
+  queue.push(item)
   setNet({ pending: net.pending + 1 })
   const run = tail
     .then(() => {
-      const now = body?.()
-      if (now) keep(key, { method, path, body: now })
-      return send<T>(method, path, now, key)
+      item.started = true
+      if (item.body) {
+        item.saved = { method, path, body: item.body() }
+        keep(item)
+      }
+      return send<T>(method, path, item.saved.body, item.key)
+    })
+    .then((result) => {
+      // As gravações do mesmo doc que esperam na fila partem agora desta versão. Guardadas com a anterior, virariam
+      // conflito (e uma cópia "minha versão") se a aba fechasse antes de chegar a vez delas.
+      const rev = (result as { rev?: unknown } | null)?.rev
+      if (isDocPatch(item.saved) && rev !== undefined) {
+        for (const next of queue) {
+          if (next === item || next.saved.path !== path || !isDocPatch(next.saved)) continue
+          next.saved = { ...next.saved, body: { ...next.saved.body, rev } }
+          keep(next)
+        }
+      }
+      return result
     })
     .finally(() => {
-      drop(key)
-      setNet({ pending: net.pending - 1 })
+      queue.shift() // uma por vez: a que termina é sempre a primeira
+      drop(item.key)
+      const pending = net.pending - 1
+      setNet({ pending, full: net.full && pending > 0 })
     })
   tail = run.catch(() => {})
+  item.run = run
   return run
+}
+
+let askedToPersist = false
+
+/**
+ * Fila única de gravações: uma por vez e na ordem em que você fez. `body` é avaliado de novo na hora do envio.
+ * Salvar um doc que já tem uma gravação esperando a vez entra nela (e devolve a mesma promessa): digitar sem conexão
+ * guarda o texto uma vez só, não uma cópia a cada pausa.
+ */
+export function write<T>(method: Method, path: string, body?: () => Body): Promise<T> {
+  const last = queue.at(-1)
+  if (body && last?.body && !last.started && method === 'PATCH' && isDocPatch(last.saved) && last.saved.path === path) {
+    // Título e texto são gravações separadas: a nova se soma à que espera. A versão de partida continua a da mais
+    // antiga; na hora do envio vale a que `body` der.
+    last.saved = { method, path, body: { ...last.saved.body, ...body(), rev: last.saved.body?.rev } }
+    last.body = () => ({ ...last.saved.body, ...body() })
+    // Chave nova: se outra aba já retomou e enviou a cópia antiga, o servidor não pode tomar este texto por repetição
+    // (devolveria a resposta guardada sem gravar). Com chave nova, vira o conflito de sempre, à vista.
+    drop(last.key)
+    last.key = newKey()
+    keep(last)
+    return last.run as Promise<T>
+  }
+  if (!askedToPersist) {
+    askedToPersist = true
+    // Pede ao navegador para não apagar o que está guardado quando o aparelho ficar sem espaço.
+    void navigator.storage?.persist?.().catch(() => {})
+  }
+  const item: Queued = { key: newKey(), saved: { method, path, body: body?.() }, body }
+  keep(item)
+  return enqueue<T>(item)
 }
 
 /** Reenvia o que ficou guardado da última vez. Chame uma vez, antes de qualquer leitura. */
@@ -139,26 +208,16 @@ export function resumeWrites(onRefused: (item: Saved, err: unknown) => void) {
   } catch {
     // Armazenamento bloqueado: não há nada guardado.
   }
-  // Várias gravações seguidas do mesmo doc foram guardadas com a mesma versão de partida: cada uma segue a anterior.
-  const revs = new Map<string, { from: unknown; to: unknown }>()
   for (const k of keys) {
-    let item: Saved
+    let saved: Saved | null = null
     try {
-      item = JSON.parse(localStorage.getItem(k)!)
+      saved = JSON.parse(localStorage.getItem(k)!)
     } catch {
       localStorage.removeItem(k)
-      continue
     }
-    const { method, path, body } = item
-    const isDoc = method === 'PATCH' && path.startsWith('docs/')
-    const now = () => {
-      const last = isDoc ? revs.get(path) : undefined
-      return last && last.from === body?.rev ? { ...body, rev: last.to } : body!
-    }
-    write<{ rev?: number } | null>(method, path, body && now, k.slice(PREFIX.length)).then(
-      (result) => isDoc && revs.set(path, { from: body?.rev, to: result?.rev }),
-      (err) => onRefused(item, err),
-    )
+    if (!saved) continue // ilegível, ou outra aba enviou e apagou enquanto esta lia
+    const item: Queued = { key: k.slice(PREFIX.length), saved }
+    enqueue(item).catch((err) => onRefused(item.saved, err))
   }
 }
 

@@ -3,7 +3,13 @@
 {
   const light = matchMedia('(prefers-color-scheme: light)')
   const apply = () => {
-    document.documentElement.dataset.theme = localStorage.getItem('tema') ?? (light.matches ? 'light' : 'dark')
+    let escolhido = null
+    try {
+      escolhido = localStorage.getItem('tema')
+    } catch {
+      // armazenamento bloqueado: vale o tema do sistema
+    }
+    document.documentElement.dataset.theme = escolhido ?? (light.matches ? 'light' : 'dark')
   }
   apply()
   light.addEventListener('change', apply)
