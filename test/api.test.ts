@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import type { AddressInfo } from 'node:net'
 import { after, before, test } from 'node:test'
 import { createApp } from '../server/app.ts'
-import { mergeList, mergeText } from '../server/api.ts'
+import { deviceToday, mergeList, mergeText } from '../server/api.ts'
 import { createAuth, visitor } from '../server/auth.ts'
 import { openDb } from '../server/db.ts'
+import { addDays } from '../shared/repeat.ts'
 
 const PASSWORD = 'senha-de-teste'
 const db = openDb(':memory:')
@@ -382,4 +383,47 @@ test('backup é um banco SQLite íntegro', async () => {
   const res = await call('GET', 'backup')
   assert.equal(res.status, 200)
   assert.equal(Buffer.from(res.data as ArrayBuffer).subarray(0, 15).toString(), 'SQLite format 3')
+})
+
+test('planejar no tempo pelo HTTP: o cabeçalho X-Today chega à agenda e à recorrência; dependências recusadas dão 400', async () => {
+  const { space, statuses, task } = await newSpace()
+  const hoje = deviceToday('')
+  const dia = (n: number) => addDays(hoje, n)
+  const t = await task('Regar as plantas', 0, { due_date: hoje, repeat: 'day' })
+  // O banco é o mesmo para o arquivo inteiro: da agenda, só o que é deste espaço.
+  const faixas = async (xToday?: string) => {
+    const r = await call('GET', 'agenda', undefined, xToday === undefined ? {} : { 'x-today': xToday })
+    assert.equal(r.status, 200)
+    return Object.entries(r.data).flatMap(([faixa, itens]) => (itens as any[]).filter((i) => i.space_id === space.id).map((i) => `${faixa}: ${i.title}`))
+  }
+  assert.deepEqual(await faixas(), ['today: Regar as plantas'])
+  assert.deepEqual(await faixas(dia(1)), ['overdue: Regar as plantas'], 'no aparelho já é amanhã')
+  assert.deepEqual(await faixas(dia(-1)), ['week: Regar as plantas'], 'no aparelho ainda é ontem')
+  for (const ignorado of [dia(2), dia(-30), 'amanha', '2026-02-30', '']) assert.deepEqual(await faixas(ignorado), ['today: Regar as plantas'], ignorado)
+
+  // Concluir com o hoje do aparelho, e a mesma gravação reenviada: uma próxima só, e a mesma resposta.
+  const concluir = () =>
+    call('POST', `tasks/${t.id}/move`, { status_id: statuses[2].id }, { 'idempotency-key': 'concluir-regar', 'x-today': dia(1) })
+  const primeira = await concluir()
+  assert.equal(primeira.status, 200)
+  assert.deepEqual(primeira.data.next.map((n: any) => [n.title, n.due_date, n.repeat, n.status_id]), [['Regar as plantas', dia(2), 'day', statuses[0].id]])
+  assert.deepEqual((await concluir()).data, primeira.data)
+  const { tasks } = await ok('GET', `spaces/${space.id}`)
+  assert.deepEqual(tasks.map((x: any) => [x.repeat, x.due_date, x.blocked_by]), [['', hoje, []], ['day', dia(2), []]])
+  assert.deepEqual(await faixas(), ['week: Regar as plantas', 'done: Regar as plantas'])
+
+  const a = await task('a')
+  const b = await task('b')
+  const outro = await newSpace()
+  const deFora = await outro.task('de fora')
+  const recusa = async (id: number, body: unknown) => {
+    const r = await call('PATCH', `tasks/${id}`, body)
+    assert.equal(r.status, 400)
+    return r.data.error
+  }
+  assert.deepEqual((await ok('PATCH', `tasks/${a.id}`, { blocked_by: [b.id] })).blocked_by, [b.id])
+  assert.equal(await recusa(b.id, { blocked_by: [a.id] }), 'Isso criaria um círculo de dependências.')
+  assert.equal(await recusa(b.id, { blocked_by: [b.id] }), 'Uma tarefa não pode bloquear a si mesma.')
+  assert.equal(await recusa(b.id, { blocked_by: [deFora.id] }), 'A tarefa que bloqueia precisa ser do mesmo espaço.')
+  assert.equal(await recusa(b.id, { repeat: 'week' }), 'Para repetir, a tarefa precisa de prazo.')
 })

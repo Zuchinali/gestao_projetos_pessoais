@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from 'playwright-core'
 import { createApp } from '../../server/app.ts'
 import { openDb } from '../../server/db.ts'
-import { addDays } from '../../src/dates.ts'
+import { addDays, today } from '../../src/dates.ts'
 
 const PASSWORD = randomBytes(12).toString('hex')
 const A = 'Pintar a sala'
@@ -466,6 +466,8 @@ test('menu do cartão: "Duplicar" cria a cópia logo abaixo; "Mover para outro e
 
   await cardMenu(page, COPY).click()
   await page.getByRole('menuitem', { name: 'Mover para outro espaço…' }).click()
+  await dialog('Mover para outro espaço').getByRole('button', { name: 'Obra' }).waitFor()
+  assert.equal(await dialog('Mover para outro espaço').getByText('dependências').count(), 0, 'tarefa sem dependência: sem o aviso')
   await saved('POST', '/move-space', () => dialog('Mover para outro espaço').getByRole('button', { name: 'Obra' }).click())
   await card(COPY).waitFor({ state: 'detached' })
   await toastText('Movida para Obra').waitFor()
@@ -909,4 +911,304 @@ test('"Desfazer" apertado com a Lixeira aberta tira a linha da lista; "Esvaziar 
   await confirm.getByText('2 itens serão apagados para sempre.').waitFor()
   await saved('DELETE', '/api/trash?until=', () => confirm.getByRole('button', { name: 'Esvaziar lixeira' }).click())
   assert.deepEqual(await titles(), ['Excluída depois'])
+})
+
+// Fase 4 da rodada 2 (planejar no tempo). Continuam no espaço "Casa": A fazer [B, D, C, E, "Feita no celular"], Em andamento
+// ["Conferir o rodapé"], Concluído [A2]. Só D tem prazo em aberto (hoje). A tela está na Lixeira.
+const F = 'Comprar lixa'
+const R = 'Regar as plantas'
+const P = 'Passar massa'
+const Q = 'Dar a primeira demão'
+const LATE = 'Pagar o pintor'
+const atToday = (p: Page = page) => p.waitForURL((url) => url.hash === '#/hoje')
+const todayLink = () => page.locator('nav a.today-link')
+/** Uma seção da tela Hoje, pelo título: "Atrasadas", "Hoje", "Próximos 7 dias" ou "Concluídas na semana". */
+const todaySection = (p: Page, name: string) => p.locator('.today section').filter({ has: p.locator('h2', { hasText: new RegExp(`^${name}`) }) })
+/** O número ao lado de "Hoje" na barra lateral; sem número, 0. */
+const navCount = async (p: Page = page) => parseInt((await p.locator('.nav-count').allTextContents())[0] ?? '0')
+const closePanel = async (panel: Locator) => {
+  await panel.getByRole('button', { name: 'Fechar' }).click()
+  await panel.waitFor({ state: 'detached' })
+}
+const repeatField = (panel: Locator) => panel.getByLabel('Repetir', { exact: true })
+const blockerField = (panel: Locator) => panel.getByRole('combobox', { name: 'Adicionar tarefa que bloqueia esta' })
+/** As opções do campo acima. Pela lista delas: o "Repetir" do painel é um select, e as opções dele têm o mesmo papel. */
+const blockerOptions = (panel: Locator) => panel.getByRole('listbox', { name: 'Tarefas que podem bloquear esta' }).getByRole('option')
+const boardCard = (title: string, col?: string) => (col ? column(col) : page).locator('.bd-card', { hasText: title })
+/** Move pelo menu do cartão e devolve a resposta do servidor. */
+async function menuMove(title: string, from: string, to: string) {
+  await column(from).getByRole('button', { name: `Opções de ${title}`, exact: true }).click()
+  const [response] = await saved('POST', '/move', () => menuItem(`Mover para ${to}`).click())
+  return (await response.json()) as any
+}
+
+test('Hoje: a tarefa com prazo hoje aparece na seção de hoje e no contador da barra lateral; "Concluir" a tira da lista e grava a conclusão; "Desfazer" a devolve ao lugar', opts, async () => {
+  await spaceLink('Casa').click()
+  await card(B).waitFor()
+  await page.keyboard.press('n')
+  const win = dialog('Nova tarefa')
+  await win.getByRole('button', { name: 'Hoje' }).click()
+  await win.getByLabel('Título').fill(F)
+  await win.getByLabel('Título').press('Enter')
+  await boardCard(F).waitFor()
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
+  await savedCard(F).waitFor()
+  const was = await serverTask(F)
+  const order = await serverTitles('A fazer')
+  const agenda = await api('agenda')
+  assert.deepEqual(agenda.today.map((t: any) => t.title).sort(), [F, D].sort())
+  const count = agenda.overdue.length + agenda.today.length
+  // O contador relê a agenda quando as gravações terminam (no máximo uma leitura a cada 5 s).
+  await until(`o contador ${count} ao lado de "Hoje"`, async () => (await navCount()) === count)
+
+  await todayLink().click()
+  await atToday()
+  await page.getByRole('heading', { name: 'Hoje', level: 1 }).waitFor()
+  assert.equal(await todayLink().getAttribute('aria-current'), 'page')
+  const row = (section: string) => todaySection(page, section).locator(`[data-row="${was.id}"]`)
+  await row('Hoje').getByRole('link', { name: F }).waitFor()
+  await until('o título da aba com o contador', async () => (await page.title()) === `(${count}) Hoje · Projetos`)
+
+  await saved('POST', `/api/tasks/${was.id}/move`, () => row('Hoje').getByRole('button', { name: `Concluir ${F}` }).click())
+  await row('Hoje').waitFor({ state: 'detached' })
+  // A lista se refaz: a tarefa passa para as concluídas, sem botão.
+  await row('Concluídas na semana').waitFor()
+  assert.equal(await row('Concluídas na semana').getByRole('button').count(), 0)
+  assert.match((await serverTask(F)).done_at, /^\d{4}-\d\d-\d\dT/)
+  await until('o contador com uma a menos', async () => (await navCount()) === count - 1)
+
+  await saved('POST', `/api/tasks/${was.id}/move`, () => toastButton('Concluída').click())
+  await row('Hoje').waitFor()
+  const now = await serverTask(F)
+  assert.deepEqual([now.done_at, now.status_id], [null, was.status_id])
+  assert.deepEqual(await serverTitles('A fazer'), order)
+  await until('o contador de volta', async () => (await navCount()) === count)
+})
+
+test('tecla H leva à tela Hoje, e a busca (Ctrl+K) tem a ação "Hoje"', opts, async () => {
+  await openTrash()
+  await page.keyboard.press('h')
+  await atToday()
+  await page.getByRole('heading', { name: 'Hoje', level: 1 }).waitFor()
+  await openTrash()
+  await page.keyboard.press('Control+k')
+  await focused(paletteField())
+  await paletteOption('Hoje').click()
+  await atToday()
+  await palette().waitFor({ state: 'detached' })
+  await todaySection(page, 'Hoje').getByRole('link', { name: F }).waitFor()
+})
+
+test('"Repetir" fica desabilitado enquanto a tarefa não tem prazo, e o campo diz por quê', opts, async () => {
+  await spaceLink('Casa').click()
+  await card(C).click()
+  const panel = dialog(C)
+  const field = repeatField(panel)
+  await field.waitFor()
+  assert.equal(await field.isDisabled(), true)
+  assert.equal(await field.inputValue(), '')
+  // A dica está ligada ao campo: o leitor de tela a lê junto.
+  assert.equal(await field.evaluate((el) => document.getElementById(el.getAttribute('aria-describedby')!)?.textContent), 'Para repetir, defina um prazo.')
+  await closePanel(panel)
+})
+
+test('recorrência: concluir uma tarefa de "Toda semana" cria UMA próxima na primeira coluna não concluída, com o prazo 7 dias depois, e avisa; a concluída fica sem repetição, e reabrir e concluir de novo não cria outra', opts, async () => {
+  const due = addDays(today(), 2)
+  await createTask('A fazer', R)
+  await savedCard(R).click()
+  const panel = dialog(R)
+  await saved('PATCH', '/api/tasks/', () => panel.getByLabel('Prazo', { exact: true }).fill(due))
+  await saved('PATCH', '/api/tasks/', () => repeatField(panel).selectOption({ label: 'Toda semana' }))
+  await closePanel(panel)
+  await boardCard(R, 'A fazer').locator('.repeat-mark').waitFor()
+  const first = await serverTask(R)
+  assert.deepEqual([first.due_date, first.repeat], [due, 'week'])
+  const copies = async () => (await space()).tasks.filter((t: any) => t.title === R)
+
+  const moved = await menuMove(R, 'A fazer', 'Concluído')
+  assert.equal(moved.next.length, 1)
+  await page.locator('.toast', { hasText: 'Próxima criada para' }).waitFor()
+  const { statuses } = await space()
+  const open = statuses.find((s: any) => !s.done)
+  const all = await copies()
+  assert.equal(all.length, 2)
+  const old = all.find((t: any) => t.id === first.id)
+  const next = all.find((t: any) => t.id !== first.id)
+  assert.equal(open.name, 'A fazer')
+  assert.deepEqual([next.status_id, next.due_date, next.repeat, next.done_at], [open.id, addDays(due, 7), 'week', null])
+  assert.equal((await serverTitles('A fazer')).at(-1), R)
+  assert.equal(old.repeat, '')
+  assert.match(old.done_at, /^\d{4}-\d\d-\d\dT/)
+  // Na tela, sem recarregar: a próxima chega com o ícone, e a concluída fica sem ele.
+  await boardCard(R, 'A fazer').locator('.repeat-mark').waitFor()
+  await until('a concluída sem o ícone de repetição', async () => (await boardCard(R, 'Concluído').locator('.repeat-mark').count()) === 0)
+  assert.equal(await boardCard(R, 'Concluído').count(), 1)
+
+  await menuMove(R, 'Concluído', 'Em andamento')
+  const again = await menuMove(R, 'Em andamento', 'Concluído')
+  assert.equal(again.next, undefined)
+  assert.equal((await copies()).length, 2)
+})
+
+test('dependência: "Bloqueada por" pela busca do campo põe o selo "bloqueada" no cartão; concluir a bloqueadora tira o selo; o campo não oferece o que fecharia um círculo, e o servidor recusa', opts, async () => {
+  await createTask('A fazer', P)
+  await createTask('A fazer', Q)
+  const [p, q] = [await serverTask(P), await serverTask(Q)]
+  await savedCard(Q).click()
+  let panel = dialog(Q)
+  // Parte do nome basta: só "Passar massa" casa.
+  await blockerField(panel).fill('massa')
+  await blockerOptions(panel).filter({ hasText: P }).waitFor()
+  await saved('PATCH', `/api/tasks/${q.id}`, () => blockerField(panel).press('Enter'))
+  await panel.getByRole('list', { name: 'Bloqueada por', exact: true }).getByRole('link', { name: P }).waitFor()
+  assert.equal(await blockerField(panel).inputValue(), '')
+  assert.deepEqual((await serverTask(Q)).blocked_by, [p.id])
+  await closePanel(panel)
+  const badge = boardCard(Q).locator('.blocked-badge', { hasText: 'bloqueada' })
+  await badge.waitFor()
+
+  await menuMove(P, 'A fazer', 'Concluído')
+  await badge.waitFor({ state: 'detached' })
+
+  // Do outro lado: P bloqueia Q, então Q não pode bloquear P.
+  await column('Concluído').getByRole('button', { name: P, exact: true }).click()
+  panel = dialog(P)
+  await panel.getByRole('list', { name: 'Bloqueia', exact: true }).getByRole('link', { name: Q }).waitFor()
+  // O campo acha outra tarefa, sem o acento. Clicar na opção acrescenta (o foco não sai do campo, senão a lista fecharia
+  // antes de o clique chegar); o X tira, e o "Desfazer" do aviso devolve.
+  const e = await serverTask(E)
+  await blockerField(panel).fill('rodape')
+  await saved('PATCH', `/api/tasks/${p.id}`, () => blockerOptions(panel).filter({ hasText: E }).click())
+  const mine = panel.getByRole('list', { name: 'Bloqueada por', exact: true })
+  await mine.getByRole('link', { name: E }).waitFor()
+  await focused(blockerField(panel))
+  // Uma segunda, pelo teclado. Ao remover, o foco não cai no começo da página: vai para o X da vizinha e, sem vizinha,
+  // para a seção.
+  await blockerField(panel).fill('orcamento')
+  await blockerOptions(panel).filter({ hasText: D }).waitFor()
+  await saved('PATCH', `/api/tasks/${p.id}`, () => blockerField(panel).press('Enter'))
+  await saved('PATCH', `/api/tasks/${p.id}`, () => panel.getByRole('button', { name: `Remover ${D}` }).click())
+  await focused(panel.getByRole('button', { name: `Remover ${E}` }))
+  await saved('PATCH', `/api/tasks/${p.id}`, () => panel.getByRole('button', { name: `Remover ${E}` }).click())
+  await mine.waitFor({ state: 'detached' })
+  await focused(panel.locator('.tp-deps-box'))
+  assert.deepEqual((await serverTask(P)).blocked_by, [])
+  // Com uma janela aberta os avisos têm uma cópia dentro dela: é a que está por cima. O último aviso é o da última removida.
+  await saved('PATCH', `/api/tasks/${p.id}`, () => panel.locator('.toast', { hasText: 'Dependência removida' }).last().getByRole('button', { name: 'Desfazer' }).click())
+  await mine.getByRole('link', { name: E }).waitFor()
+  await blockerField(panel).fill('demao')
+  await panel.getByText('Nenhuma tarefa disponível com esse nome.').waitFor()
+  assert.equal(await blockerOptions(panel).count(), 0)
+  // Esc limpa o campo e o painel continua aberto.
+  await blockerField(panel).press('Escape')
+  assert.equal(await blockerField(panel).inputValue(), '')
+  assert.ok(await panel.isVisible())
+  assert.equal((await elsewhere('PATCH', `tasks/${p.id}`, { blocked_by: [q.id] })).error, 'Isso criaria um círculo de dependências.')
+  assert.deepEqual((await serverTask(P)).blocked_by, [e.id])
+  await closePanel(panel)
+})
+
+test('campo "Bloqueada por": a opção marcada pelas setas rola para dentro da vista', opts, async () => {
+  // Janela baixa, como o celular com o teclado aberto: a lista de opções não cabe inteira abaixo do campo.
+  await page.setViewportSize({ width: 1280, height: 360 })
+  try {
+    await savedCard(Q).click()
+    const panel = dialog(Q)
+    await blockerField(panel).fill('a')
+    await until('várias opções', async () => (await blockerOptions(panel).count()) >= 5)
+    const last = blockerOptions(panel).last()
+    /** O alto e o pé da opção estão na tela, sem nada por cima? */
+    const inView = () => last.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return [r.top + 2, r.bottom - 2].every((y) => el.contains(document.elementFromPoint(r.left + r.width / 2, y)))
+    })
+    assert.equal(await inView(), false, 'a última opção nasce fora da vista')
+    await blockerField(panel).press('ArrowUp') // da primeira, para cima, dá a volta até a última
+    assert.equal(await last.getAttribute('aria-selected'), 'true')
+    await until('a opção marcada à vista', inView)
+    await blockerField(panel).press('Escape')
+    await closePanel(panel)
+  } finally {
+    await page.setViewportSize({ width: 1280, height: 800 })
+  }
+})
+
+test('Gantt: a dependência é uma linha entre as duas barras; com a bloqueada começando antes de a bloqueadora terminar, a linha e o nome dizem "conflito"', opts, async () => {
+  // Bloqueadora concluída não dá conflito: P volta a ficar em aberto.
+  await menuMove(P, 'Concluído', 'A fazer')
+  const [p, q] = [await serverTask(P), await serverTask(Q)]
+  const day = today()
+  // As datas chegam por fora, e a tela é recarregada para lê-las.
+  await elsewhere('PATCH', `tasks/${p.id}`, { start_date: day, due_date: addDays(day, 2) })
+  await elsewhere('PATCH', `tasks/${q.id}`, { start_date: addDays(day, 4), due_date: addDays(day, 6) })
+  await tab('Gantt').click()
+  await page.reload()
+  const bar = page.getByRole('list', { name: 'Tarefas com data' }).getByRole('button', { name: new RegExp(`^${Q}, `) })
+  const links = page.locator('svg.gantt-links path')
+  const clash = page.locator('svg.gantt-links path.clash')
+  const word = page.locator('.gantt-name', { hasText: Q }).locator('.gantt-late', { hasText: 'conflito' })
+  await bar.waitFor()
+  await until('uma linha de dependência no desenho', async () => (await links.count()) === 1)
+  assert.match((await links.getAttribute('d'))!, /^M[\d.]+ [\d.]+H/)
+  assert.equal(await clash.count(), 0)
+  assert.equal(await word.count(), 0)
+  assert.match((await bar.getAttribute('aria-label'))!, new RegExp(`Bloqueada por ${P}`))
+
+  await elsewhere('PATCH', `tasks/${q.id}`, { start_date: addDays(day, 1) })
+  await page.reload()
+  await clash.waitFor({ state: 'attached' })
+  assert.equal(await links.count(), 1)
+  await word.waitFor()
+  assert.equal(await word.getAttribute('title'), `começa antes de ${P} terminar`)
+  assert.match((await bar.getAttribute('aria-label'))!, new RegExp(`Conflito: começa antes de ${P} terminar`))
+})
+
+test('painel: o "conflito" some quando a própria tarefa é concluída, como no Gantt e no quadro; "Mover para outro espaço…" avisa que as dependências serão removidas', opts, async () => {
+  await tab('Quadro').click()
+  const conflict = (panel: Locator) => panel.locator('.tp-conflict', { hasText: `começa antes de ${P} terminar` })
+  await savedCard(Q).click()
+  await conflict(dialog(Q)).waitFor()
+  await closePanel(dialog(Q))
+  await menuMove(Q, 'A fazer', 'Concluído')
+  await column('Concluído').getByRole('button', { name: Q, exact: true }).click()
+  await dialog(Q).getByRole('list', { name: 'Bloqueada por', exact: true }).getByRole('link', { name: P }).waitFor()
+  assert.equal(await conflict(dialog(Q)).count(), 0)
+  await closePanel(dialog(Q))
+  await menuMove(Q, 'Concluído', 'A fazer')
+
+  await cardMenu(page, Q).click()
+  await menuItem('Mover para outro espaço…').click()
+  const win = dialog('Mover para outro espaço')
+  await win.getByText('As dependências dela neste espaço serão removidas.').waitFor()
+  await page.keyboard.press('Escape')
+  await win.waitFor({ state: 'detached' })
+})
+
+test('lembrete do dia: numa janela nova, com tarefa atrasada, aparece "… · Ver", que leva à tela Hoje; aberto de novo no mesmo dia, não repete', opts, async () => {
+  const { statuses } = await space()
+  await elsewhere('POST', 'tasks', { space_id: statuses[0].space_id, status_id: statuses[0].id, title: LATE, due_date: addDays(today(), -1) })
+  const agenda = await api('agenda')
+  assert.deepEqual(agenda.overdue.map((t: any) => t.title), [LATE])
+  // Janela nova = aparelho que ainda não avisou hoje (nada guardado nele).
+  const p = await sameSession()
+  try {
+    await p.goto(base)
+    const notice = p.locator('.toast', { hasText: `1 atrasada e ${agenda.today.length} para hoje` })
+    await notice.waitFor()
+    await notice.getByRole('button', { name: 'Ver' }).click()
+    await atToday(p)
+    await todaySection(p, 'Atrasadas').getByRole('link', { name: LATE }).waitFor()
+    await todaySection(p, 'Atrasadas').getByText('Atrasada · Ontem').waitFor()
+
+    const again = await p.context().newPage()
+    again.setDefaultTimeout(10_000)
+    await again.goto(base)
+    // O número na barra lateral prova que a agenda já foi lida: é nessa leitura que o lembrete sairia.
+    await until('o contador na barra lateral', async () => (await navCount(again)) === 1 + agenda.today.length)
+    assert.equal(await again.locator('.toast').count(), 0)
+    assert.equal(await again.evaluate(() => localStorage.getItem('lembrete')), today())
+  } finally {
+    await p.context().close()
+  }
 })

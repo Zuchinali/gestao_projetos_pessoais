@@ -90,6 +90,11 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX doc_versions_doc ON doc_versions(doc_id, id);
   `,
+  // Repetição ('', 'day', 'week', 'month', 'year') e dependências (lista JSON de ids de tarefas do mesmo espaço).
+  `
+  ALTER TABLE tasks ADD COLUMN repeat TEXT NOT NULL DEFAULT '';
+  ALTER TABLE tasks ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]';
+  `,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length

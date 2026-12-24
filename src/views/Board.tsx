@@ -17,7 +17,7 @@ import { useNet } from '../api.ts'
 import { formatDate, formatDue, isOverdue } from '../dates.ts'
 import { go } from '../router.ts'
 import { moveBefore, type LocalTask, type SpaceStore, type TaskViewProps } from '../store.ts'
-import { announce, ColorPicker, colorVar, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES, toast } from '../ui.tsx'
+import { announce, BlockedBadge, ColorPicker, colorVar, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES, RepeatMark, toast } from '../ui.tsx'
 import { taskActions } from './task-actions.tsx'
 import { GrowText, InlineInput, isEnter, leftWindow, PriorityFlag, priorityItems, removeTask } from './TaskPanel.tsx'
 import './Board.css'
@@ -269,7 +269,7 @@ export function Board({ store, tasks, filtering, onTag }: TaskViewProps) {
         {activeTask ? (
           <div className="bd-card bd-lift">
             <span className="bd-title"><span>{activeTask.title}</span></span>
-            <CardInfo task={activeTask} status={statuses.find((s) => s.id === activeTask.status_id)} />
+            <CardInfo task={activeTask} status={statuses.find((s) => s.id === activeTask.status_id)} blocked={isBlocked(store, activeTask)} />
           </div>
         ) : activeStatus ? (
           <div className="bd-col bd-lift" data-done={activeStatus.done || undefined}>
@@ -279,7 +279,7 @@ export function Board({ store, tasks, filtering, onTag }: TaskViewProps) {
               {columns.get(activeStatus.id)!.slice(0, 20).map((t) => (
                 <div key={t.id} className="bd-card">
                   <span className="bd-title"><span>{t.title}</span></span>
-                  <CardInfo task={t} status={activeStatus} />
+                  <CardInfo task={t} status={activeStatus} blocked={isBlocked(store, t)} />
                 </div>
               ))}
             </div>
@@ -498,17 +498,22 @@ function Card({ store, task, status, onTag }: { store: SpaceStore; task: LocalTa
         <span>{task.title}</span>
       </button>
       {pending && <Sending />}
-      <CardInfo task={task} status={status} onTag={pending ? undefined : onTag} />
+      <CardInfo task={task} status={status} blocked={isBlocked(store, task)} onTag={pending ? undefined : onTag} />
       {!pending && <CardMenu store={store} task={task} status={status} />}
     </li>
   )
 }
 
 const openTask = (store: SpaceStore, task: Task) => go({ spaceId: store.spaceId, tab: 'quadro', itemId: task.id })
+/** O selo "bloqueada" do cartão. Na coluna concluída ele não aparece: a tarefa já foi feita, não espera mais nada. */
+const isBlocked = (store: SpaceStore, task: Task) => !store.data.statuses.find((s) => s.id === task.status_id)?.done && store.isBlocked(task)
 
 // Memorizados: durante o arraste o dnd-kit redesenha a casca de todos os cartões, mas não o conteúdo.
 // Com `onTag`, cada etiqueta é um botão que liga o filtro dela (e desliga, se já estava ligado).
-const CardInfo = memo(function CardInfo({ task, status, onTag }: { task: Task; status: Status | undefined; onTag?: (tag: string) => void }) {
+// `blocked` vem de fora (isBlocked): depende das outras tarefas, e aqui só a própria tarefa refaz o desenho.
+const CardInfo = memo(function CardInfo({ task, status, blocked, onTag }: {
+  task: Task; status: Status | undefined; blocked: boolean; onTag?: (tag: string) => void
+}) {
   const { start_date: start, due_date: due, subtasks } = task
   const late = isOverdue(task, status)
   const done = subtasks.filter((s) => s.done).length
@@ -531,8 +536,9 @@ const CardInfo = memo(function CardInfo({ task, status, onTag }: { task: Task; s
           ))}
         </span>
       )}
-      {(task.priority > 0 || start || due || subtasks.length > 0 || hasText) && (
+      {(blocked || task.priority > 0 || start || due || subtasks.length > 0 || hasText) && (
         <span className="bd-meta">
+          {blocked && <BlockedBadge />}
           {task.priority > 0 && (
             <span title={`Prioridade: ${priority}`}><PriorityFlag value={task.priority} /><span className="sr-only">Prioridade: </span>{priority}</span>
           )}
@@ -541,6 +547,7 @@ const CardInfo = memo(function CardInfo({ task, status, onTag }: { task: Task; s
               <CalendarDays size={14} aria-hidden />
               {late ? <span>Atrasada ·</span> : due && <span className="sr-only">Prazo: </span>}
               {!due ? `Início ${formatDate(start!)}` : start && start !== due ? `${formatDate(start)} – ${formatDue(due)}` : formatDue(due)}
+              <RepeatMark repeat={task.repeat} />
             </span>
           )}
           {subtasks.length > 0 && (

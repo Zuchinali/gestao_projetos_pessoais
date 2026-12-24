@@ -10,6 +10,7 @@ export const GANTT_TODAY = 'gantt-hoje'
 const GROUPS: [title: string, rows: [keys: string[], does: string][]][] = [
   ['Em qualquer tela', [
     [['1', '2', '3', '4'], 'Quadro, Gantt, Docs e Bookmarks'],
+    [['H'], 'Hoje: o que está atrasado e o que vence nos próximos dias'],
     [['N'], 'Nova tarefa'],
     [['Ctrl', 'K'], 'Buscar em tudo, ir para um espaço ou rodar uma ação'],
     [['/'], 'Filtrar as tarefas; nos Docs e nos Bookmarks, buscar; sem campo na tela, buscar em tudo'],

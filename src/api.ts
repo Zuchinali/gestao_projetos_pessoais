@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { Restored } from '../shared/types.ts'
+import { today } from './dates.ts'
 
 export class ApiError extends Error {
   status: number
@@ -52,7 +53,9 @@ async function once(method: string, path: string, body?: unknown, key?: string):
   const payload = body === undefined ? undefined : JSON.stringify(body)
   const res = await fetch(`/api/${path}`, {
     method,
-    headers: { ...(payload !== undefined && { 'Content-Type': 'application/json' }), ...(key && { 'Idempotency-Key': key }) },
+    // X-Today: o "hoje" deste aparelho, lido a cada envio (a gravação retomada da fila leva o dia em que sai, não o
+    // em que foi feita). O servidor conta com ele para a agenda e para a próxima data de uma tarefa que repete.
+    headers: { 'X-Today': today(), ...(payload !== undefined && { 'Content-Type': 'application/json' }), ...(key && { 'Idempotency-Key': key }) },
     body: payload,
     // Deixa a gravação terminar mesmo se a aba fechar (o navegador limita a 64 KB).
     keepalive: payload !== undefined && payload.length < 20_000,

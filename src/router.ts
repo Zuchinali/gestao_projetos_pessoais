@@ -5,8 +5,8 @@ import { leaveField } from './api.ts'
 export const TABS = ['quadro', 'gantt', 'docs', 'bookmarks'] as const
 export type Tab = (typeof TABS)[number]
 
-/** As telas que não são de um espaço: #/lixeira. */
-export const PAGES = ['lixeira'] as const
+/** As telas que não são de um espaço: #/hoje e #/lixeira. */
+export const PAGES = ['hoje', 'lixeira'] as const
 export type Page = (typeof PAGES)[number]
 
 /** #/e/<espaço>/<aba>/<item>: o item é a tarefa (quadro, gantt) ou o doc (docs) aberto. Ou #/<página>, sem espaço. */

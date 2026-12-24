@@ -3,15 +3,17 @@ import {
   useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent,
 } from 'react'
-import type { Priority, Subtask, Task } from '../../shared/types.ts'
+import type { Priority, Repeat, Subtask, Task } from '../../shared/types.ts'
+import { candidates, startsBefore } from '../blockers.ts'
 import { formatDate, isOverdue } from '../dates.ts'
 import { useDraft, type DraftState } from '../draft.ts'
 import { renderMarkdown } from '../markdown.ts'
 import { mdArea } from '../md-area.ts'
 import { toggleTask } from '../md-edit.ts'
 import { putBack, seen } from '../order.ts'
+import { href, useRoute } from '../router.ts'
 import type { SpaceStore } from '../store.ts'
-import { colorVar, Dialog, IconButton, Menu, PRIORITIES, SaveState, toast } from '../ui.tsx'
+import { colorVar, Dialog, IconButton, Menu, PRIORITIES, REPEATS, SaveState, toast } from '../ui.tsx'
 import { taskActions } from './task-actions.tsx'
 import './TaskPanel.css'
 
@@ -188,10 +190,12 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
           </div>
           <DateField label="Início" value={task.start_date} onSave={setStart} />
           <DateField label="Prazo" value={task.due_date} onSave={setDue} late={isOverdue(task, status)} />
+          <RepeatField store={store} task={task} />
           <Tags store={store} task={task} />
         </div>
 
         <Subtasks store={store} task={task} />
+        <Dependencies store={store} task={task} />
         <Description store={store} task={task} />
 
         <footer className="tp-foot">
@@ -279,6 +283,26 @@ function DateField({ label, value, onSave, late }: {
         />
         {value && <IconButton label={`Limpar ${label.toLowerCase()}`} onClick={() => onSave(null)}><X size={16} /></IconButton>}
         {late && <span className="tp-late">Atrasada</span>}
+      </div>
+    </>
+  )
+}
+
+/** Só com prazo: sem ele o campo fica desligado e diz por quê. Tirar o prazo já volta a "Não repete" (a store cuida). */
+function RepeatField({ store, task }: { store: SpaceStore; task: Task }) {
+  const id = useId()
+  const off = !task.due_date
+  return (
+    <>
+      <label className="tp-label" htmlFor={id}>Repetir</label>
+      <div className="tp-value tp-repeat">
+        <select
+          id={id} className="input" value={task.repeat} disabled={off} aria-describedby={off ? `${id}-hint` : undefined}
+          onChange={(e) => void store.updateTask(task.id, { repeat: e.target.value as Repeat })}
+        >
+          {REPEATS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+        </select>
+        {off && <span id={`${id}-hint`} className="tp-hint">Para repetir, defina um prazo.</span>}
       </div>
     </>
   )
@@ -469,6 +493,142 @@ function Subtasks({ store, task }: { store: SpaceStore; task: Task }) {
           }}
         />
       </div>
+    </section>
+  )
+}
+
+/** O título de uma tarefa da lista de dependências, que a abre no lugar desta (na mesma aba), e a coluna dela. */
+function DepLink({ store, task }: { store: SpaceStore; task: Task }) {
+  const route = useRoute()
+  const status = store.data.statuses.find((s) => s.id === task.status_id)
+  return (
+    <>
+      <a href={href({ ...route, itemId: task.id })}>{task.title}</a>
+      <span className="status" style={colorVar(status?.color ?? '')}><span>{status?.name}</span></span>
+    </>
+  )
+}
+
+/**
+ * "Bloqueada por": as tarefas que esta espera, com o X de remover e um campo para acrescentar. "Bloqueia": as que
+ * esperam por esta, só para ler. O campo é um combobox, como o da busca: o foco não sai dele, as setas mudam a opção
+ * marcada (aria-activedescendant), Enter a escolhe e Esc limpa. Quem pode entrar na lista: `candidates` (blockers.ts).
+ */
+function Dependencies({ store, task }: { store: SpaceStore; task: Task }) {
+  const id = useId()
+  const root = useRef<HTMLElement>(null)
+  const [text, setText] = useState('')
+  const [active, setActive] = useState(0)
+  const { statuses, tasks } = store.data
+  const blockers = store.blockers(task)
+  const blocking = store.blocking(task)
+  // ponytail: só as 8 primeiras, sem rolagem na lista; quem não achar a tarefa digita mais um pedaço do nome.
+  const found = candidates(tasks, task, text).slice(0, 8)
+  const at = Math.min(active, found.length - 1)
+  const marked = found[at]?.id
+  // A lista fica no fluxo do painel, que rola: a opção marcada pelas setas tem de estar à vista, como na busca.
+  useEffect(() => {
+    document.getElementById(`${id}-${marked}`)?.scrollIntoView({ block: 'nearest' })
+  }, [id, marked])
+  const isDone = (t: Task) => statuses.find((s) => s.id === t.status_id)?.done
+  /** Tarefa concluída não espera mais nada, e bloqueadora concluída não segura mais nada: não há conflito a mostrar. */
+  const conflict = (b: Task) => !isDone(task) && !isDone(b) && startsBefore(task, b)
+  // `base` = a lista de antes: o servidor junta com o que outro aparelho tiver mudado, como nas etiquetas.
+  const save = (next: number[], before = task.blocked_by) => void store.updateTask(task.id, { blocked_by: next }, { blocked_by: before })
+
+  function add(t: Task) {
+    setText('')
+    // Com a 20ª o campo sai da tela: o foco fica na seção, em vez de cair no começo da página.
+    if (task.blocked_by.length >= 19) setTimeout(() => root.current?.focus())
+    save([...task.blocked_by, t.id])
+  }
+
+  function remove(b: Task, button: HTMLElement) {
+    // A linha vai sumir: o foco passa para o X da vizinha (ou para a seção). Não para o campo: no celular abriria o teclado.
+    const buttons = [...root.current!.querySelectorAll<HTMLElement>('.tp-dep button')]
+    const i = buttons.indexOf(button)
+    const next = buttons[i + 1] ?? buttons[i - 1] ?? root.current
+    setTimeout(() => next?.focus())
+    const before = task.blocked_by
+    const rest = before.filter((x) => x !== b.id)
+    save(rest)
+    // Com `base` = a lista sem ela, o servidor só devolve a que saiu ao que houver na hora, com o painel aberto ou não.
+    toast('Dependência removida', 'info', { action: { label: 'Desfazer', run: () => save(before, rest) } })
+  }
+
+  return (
+    <section ref={root} className="tp-deps-box" tabIndex={-1}>
+      <div className="tp-head"><h3 className="prompt">Dependências</h3></div>
+      <p id={`${id}-by`} className="tp-label">Bloqueada por</p>
+      {blockers.length > 0 && (
+        <ul className="tp-deps" aria-labelledby={`${id}-by`}>
+          {blockers.map((b) => (
+            <li key={b.id}>
+              <div className="tp-dep">
+                <DepLink store={store} task={b} />
+                <IconButton label={`Remover ${b.title}`} onClick={(e) => remove(b, e.currentTarget)}><X size={16} /></IconButton>
+              </div>
+              {conflict(b) && <p className="tp-conflict"><strong>conflito</strong> começa antes de {b.title} terminar</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {/* O servidor aceita até 20. */}
+      {task.blocked_by.length < 20 && (
+        <div className="tp-dep-add">
+          <input
+            className="input" role="combobox" aria-label="Adicionar tarefa que bloqueia esta" aria-autocomplete="list"
+            aria-expanded={found.length > 0} aria-controls={found.length ? `${id}-list` : undefined}
+            aria-activedescendant={found[at] ? `${id}-${found[at].id}` : undefined}
+            placeholder="Adicionar tarefa que bloqueia esta" value={text} maxLength={500} autoComplete="off" enterKeyHint="done"
+            onChange={(e) => {
+              setText(e.target.value)
+              setActive(0)
+            }}
+            onBlur={(e) => { if (!leftWindow(e)) setText('') }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                if (!found.length) return
+                e.preventDefault()
+                setActive((at + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length)
+              } else if (isEnter(e)) {
+                e.preventDefault()
+                if (found[at]) add(found[at])
+              } else if (e.key === 'Escape' && text) {
+                e.preventDefault() // senão o painel fecharia junto
+                setText('')
+              }
+            }}
+          />
+          {found.length > 0 ? (
+            <ul id={`${id}-list`} className="tp-options" role="listbox" aria-label="Tarefas que podem bloquear esta">
+              {found.map((t, i) => (
+                <li
+                  key={t.id} id={`${id}-${t.id}`} className="search-row" role="option" aria-selected={i === at}
+                  // O foco fica no campo: sair dele limparia o texto e fecharia a lista antes de o clique chegar.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => add(t)}
+                  onMouseMove={() => { if (i !== at) setActive(i) }}
+                >
+                  <span className="search-title">{t.title}</span>
+                  <span className="search-space">{statuses.find((s) => s.id === t.status_id)?.name}</span>
+                </li>
+              ))}
+            </ul>
+          ) : text.trim() && (
+            // Também quando a tarefa existe mas não pode entrar: é a própria, já está na lista ou fecharia um círculo.
+            <p className="tp-hint" role="status">Nenhuma tarefa disponível com esse nome.</p>
+          )}
+        </div>
+      )}
+      {blocking.length > 0 && (
+        <>
+          <p id={`${id}-of`} className="tp-label">Bloqueia</p>
+          <ul className="tp-deps" aria-labelledby={`${id}-of`}>
+            {blocking.map((t) => <li key={t.id} className="tp-dep"><DepLink store={store} task={t} /></li>)}
+          </ul>
+        </>
+      )}
     </section>
   )
 }

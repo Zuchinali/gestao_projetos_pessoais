@@ -1,9 +1,9 @@
-import { Check, X } from 'lucide-react'
+import { Check, Lock, Repeat as RepeatIcon, X } from 'lucide-react'
 import {
   cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode, type SyntheticEvent,
 } from 'react'
-import { PALETTE, type Priority } from '../shared/types.ts'
+import { PALETTE, type Priority, type Repeat } from '../shared/types.ts'
 import { useNet } from './api.ts'
 
 /**
@@ -35,6 +35,32 @@ export const PRIORITIES: { value: Priority; label: string; color: string }[] = [
   { value: 1, label: 'Baixa', color: 'var(--ink-faint)' },
   { value: 0, label: 'Sem prioridade', color: 'var(--ink-faint)' },
 ]
+
+/** De quanto em quanto tempo a tarefa repete, na ordem do campo "Repetir". */
+export const REPEATS: { value: Repeat; label: string }[] = [
+  { value: '', label: 'Não repete' },
+  { value: 'day', label: 'Todo dia' },
+  { value: 'week', label: 'Toda semana' },
+  { value: 'month', label: 'Todo mês' },
+  { value: 'year', label: 'Todo ano' },
+]
+
+/** O ícone de "repete" do cartão e das linhas, com o intervalo no title e para o leitor de tela. Nada, se não repete. */
+export function RepeatMark({ repeat }: { repeat: Repeat }) {
+  const label = repeat && REPEATS.find((r) => r.value === repeat)?.label
+  if (!label) return null
+  return (
+    <span className="repeat-mark" title={`Repete: ${label.toLowerCase()}`}>
+      <RepeatIcon size={14} aria-hidden />
+      <span className="sr-only">Repete: {label.toLowerCase()}</span>
+    </span>
+  )
+}
+
+/** O selo de tarefa bloqueada: cadeado e a palavra. Quem decide se aparece é store.isBlocked(task). */
+export function BlockedBadge() {
+  return <span className="blocked-badge"><Lock size={14} aria-hidden />bloqueada</span>
+}
 
 /** localStorage que não derruba a tela: com o armazenamento cheio ou bloqueado, a preferência só não é lembrada. */
 export function remember(key: string, value: string) {

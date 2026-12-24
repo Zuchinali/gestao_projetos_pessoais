@@ -114,7 +114,8 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
       return json(res, 200, { ok: true })
     }
     if (path === 'backup' && method === 'GET') return backup(res)
-    json(res, 200, api(method, path, url.searchParams, body, String(req.headers['idempotency-key'] ?? '')))
+    const header = (name: string) => String(req.headers[name] ?? '')
+    json(res, 200, api(method, path, url.searchParams, body, header('idempotency-key'), header('x-today')))
   }
 
   return createServer((req, res) => {

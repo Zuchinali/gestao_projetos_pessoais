@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Bookmark, Doc, DocMeta, Space, SpaceData, Status, Task, TrashItem } from '../shared/types.ts'
+import type { Agenda, AgendaItem, Bookmark, Doc, DocMeta, Space, SpaceData, Status, Task, TrashItem, WithNext } from '../shared/types.ts'
 import {
   ApiError, getNet, pendingWrites, read, refusedText, restoreTrash, resumeWrites, undoDelete, write, writesIdle, type Saved, type Trashed,
 } from './api.ts'
+import { formatDate } from './dates.ts'
 import { moveBefore } from './order.ts'
 import { copyText, toast } from './ui.tsx'
 
@@ -93,9 +94,19 @@ function undoable(label: string, deleted: Promise<Trashed | undefined>) {
   return deleted
 }
 
+/**
+ * Concluir uma tarefa que repete faz o servidor criar a próxima, que vem no campo `next` da resposta dessa gravação
+ * (mover, editar, marcar a coluna como concluída, excluir a coluna): avisa "Próxima criada para 31 dez." e as devolve.
+ */
+function sayNext(result: unknown): Task[] {
+  const next = (result as WithNext<object> | null | undefined)?.next ?? []
+  for (const t of next) toast(`Próxima criada para ${formatDate(t.due_date!)}.`)
+  return next
+}
+
 /** Cria num espaço que não está na tela (janela "Nova tarefa"): não há cartão para aparecer. undefined = recusado. */
 export const createTaskIn = (spaceId: number, body: NewTask) =>
-  write<Task>('POST', 'tasks', () => ({ space_id: spaceId, ...body })).catch(refused)
+  write<WithNext<Task>>('POST', 'tasks', () => ({ space_id: spaceId, ...body })).then((task) => (sayNext(task), task), refused)
 
 /** Dados do servidor + mudanças otimistas. Se o servidor recusar algo, avisa e recarrega a verdade. */
 function useResource<T>(path: string) {
@@ -210,16 +221,83 @@ export function useTrash() {
   )
 }
 
+/**
+ * Devolve à coluna e à posição de antes uma tarefa que a tela Hoje concluiu; `item` é ela como estava. A agenda não sabe
+ * quem vinha depois dela na coluna: o espaço diz. Quem saiu deixou um buraco na numeração, então a vizinha de baixo é a
+ * primeira com posição maior (ou igual, e id maior).
+ * ponytail: sem conexão a leitura espera, e o pedido só existe nesta aba (como o Desfazer de uma exclusão). Se
+ * incomodar, `move` no servidor passa a aceitar a posição de antes.
+ */
+export async function uncomplete(item: Pick<Task, 'id' | 'space_id' | 'status_id' | 'position'>) {
+  await writesIdle()
+  const { tasks } = await read<SpaceData>(`spaces/${item.space_id}`)
+  const below = tasks.find(
+    (t) => t.status_id === item.status_id && t.id !== item.id &&
+      (t.position > item.position || (t.position === item.position && t.id > item.id)),
+  )
+  return write('POST', `tasks/${item.id}/move`, () => ({ status_id: item.status_id, before_id: below?.id ?? null }))
+}
+
+/** A tela Hoje: as tarefas com prazo de todos os espaços (GET agenda). */
+export function useAgenda() {
+  const { data, error, reload, mutate } = useResource<Agenda>('agenda')
+  return useMemo(
+    () => ({
+      agenda: data,
+      error,
+      reload,
+      /**
+       * Leva a tarefa para a coluna concluída do espaço dela (item.done_status_id, que não pode ser null). Ela some das
+       * listas na hora, e o aviso "Concluída · Desfazer" a devolve à coluna e à posição de antes. undefined = recusado.
+       * A próxima de uma tarefa que repete, criada ao concluir, continua existindo depois do Desfazer.
+       */
+      complete: (item: AgendaItem) => {
+        const done = mutate(
+          (d) => ({ ...d, overdue: without(d.overdue, item.id), today: without(d.today, item.id), week: without(d.week, item.id) }),
+          () => write<WithNext<Task>>('POST', `tasks/${item.id}/move`, () => ({ status_id: item.done_status_id })),
+        )
+        // A lista se refaz: a tarefa entra nas concluídas, e a próxima de uma que repete pode cair nos próximos dias.
+        void done.then((moved) => moved && (sayNext(moved), reload()))
+        toast('Concluída', 'info', {
+          action: {
+            label: 'Desfazer',
+            run: async () => {
+              if (getNet().offline) toast('Sem conexão: a tarefa volta para a coluna dela quando a conexão voltar.')
+              if (!(await done)) return
+              await uncomplete(item).catch(refused)
+              for (const reload of reloads) void reload()
+            },
+          },
+        })
+        return done
+      },
+    }),
+    [data, error, reload, mutate],
+  )
+}
+
 export type SaveDocResult = { ok: true } | { ok: false; conflict: Doc | null }
 
 /** Um espaço aberto. Todas as telas leem `data` e gravam por aqui; as ações nunca lançam erro (o aviso já aparece). */
 export function useSpaceStore(spaceId: number) {
-  const { data, missing, error, reload, mutate } = useResource<Data>(`spaces/${spaceId}`)
+  const { data, missing, error, reload, mutate: plainMutate } = useResource<Data>(`spaces/${spaceId}`)
   // Versão de cada doc que ESTA tela conhece. Só muda ao carregar o conteúdo ou ao salvar; nunca pela lista,
   // senão uma edição feita em outro aparelho seria sobrescrita sem aviso.
   const revs = useRef(new Map<number, number>())
 
   return useMemo(() => {
+    // Toda gravação daqui passa por este mutate. Se a resposta trouxe a próxima de uma tarefa que repete (veja sayNext),
+    // o espaço é relido: ela entra na tela, e a que foi concluída aparece sem a repetição, como o servidor a deixou.
+    const mutate: typeof plainMutate = async (optimistic, request, commit) => {
+      const result = await plainMutate(optimistic, request, commit)
+      if (sayNext(result).some((t) => t.space_id === spaceId)) void reload()
+      return result
+    }
+    // Quem bloqueia quem sai da lista de tarefas a cada mudança dela, uma vez só: o Quadro pergunta por cartão.
+    const byId = new Map(data?.tasks.map((t) => [t.id, t]))
+    const doneColumns = new Set(data?.statuses.filter((s) => s.done).map((s) => s.id))
+    /** As tarefas que bloqueiam esta, na ordem de task.blocked_by. Id que não está na tela (acabou de ser excluída) fica de fora. */
+    const blockers = (task: Task): LocalTask[] => task.blocked_by.flatMap((id) => byId.get(id) ?? [])
     const setDocMeta = (d: Data, meta: DocMeta): Data => ({
       ...d,
       docs: [meta, ...without(d.docs, meta.id)],
@@ -228,7 +306,7 @@ export function useSpaceStore(spaceId: number) {
     const create = async (body: NewTask, afterId?: number) => {
       const id = --tempId
       const draft: LocalTask = {
-        description: '', priority: 0, start_date: null, due_date: null, tags: [], subtasks: [], ...body,
+        description: '', priority: 0, start_date: null, due_date: null, tags: [], subtasks: [], repeat: '', blocked_by: [], ...body,
         id, space_id: spaceId, position: 0, created_at: new Date().toISOString(), done_at: null, pending: true,
       }
       const saved = await mutate(
@@ -238,13 +316,14 @@ export function useSpaceStore(spaceId: number) {
           return { ...d, tasks: at < 0 ? [...d.tasks, card] : [...d.tasks.slice(0, at + 1), card, ...d.tasks.slice(at + 1)] }
         },
         async () => {
-          const task = await write<Task>('POST', 'tasks', () => ({ space_id: spaceId, ...body }))
+          const task = await write<WithNext<Task>>('POST', 'tasks', () => ({ space_id: spaceId, ...body }))
           born.set(id, task.id)
           return task
         },
         // Coluna e conclusão ficam como a tela já decidiu: enquanto pendente, o cartão pode ter mudado de coluna junto
         // com as outras (coluna excluída) ou de data (coluna marcada como concluída), e a resposta é de antes disso.
-        (d, task) => ({ ...d, tasks: d.tasks.map((t) => (t.id === id ? { ...task, status_id: t.status_id, done_at: t.done_at } : t)) }),
+        // `next` (a próxima de uma tarefa que repete, criada já numa coluna concluída) não é campo da tarefa.
+        (d, { next: _, ...task }) => ({ ...d, tasks: d.tasks.map((t) => (t.id === id ? { ...task, status_id: t.status_id, done_at: t.done_at } : t)) }),
       )
       // Recusada: o aviso de erro já apareceu, e o cartão provisório some.
       if (!saved) void mutate((d) => ({ ...d, tasks: without(d.tasks, id) }), async () => null)
@@ -257,6 +336,12 @@ export function useSpaceStore(spaceId: number) {
       missing,
       /** O espaço não carregou e não há o que mostrar: a tela oferece `reload`. */
       error,
+
+      blockers,
+      /** As tarefas que esta bloqueia, na ordem do espaço. */
+      blocking: (task: Task): LocalTask[] => data?.tasks.filter((t) => t.blocked_by.includes(task.id)) ?? [],
+      /** Alguma das que a bloqueiam ainda não está em coluna concluída. */
+      isBlocked: (task: Task) => blockers(task).some((b) => !doneColumns.has(b.status_id)),
 
       /** Cria no fim da coluna; o cartão aparece na hora, com `pending` (veja LocalTask). undefined = o servidor recusou. */
       createTask: (body: NewTask) => create(body),
@@ -289,16 +374,22 @@ export function useSpaceStore(spaceId: number) {
       /**
        * undefined = recusado. Mudar status_id por aqui manda a tarefa para o fim da nova coluna.
        * `base` é o que a tela tinha antes da mudança: com ela o servidor junta a edição com a de outro aparelho.
+       * Repetir: `{ repeat }` (o servidor recusa sem prazo). Dependências: `{ blocked_by }` com `base: { blocked_by }`,
+       * como as etiquetas (o servidor recusa círculo, a própria tarefa e mais de 20).
        */
-      updateTask: async (id: number, patch: Partial<New<Task>>, base?: Partial<Pick<Task, 'description' | 'tags' | 'subtasks'>>) => {
+      updateTask: async (
+        id: number, patch: Partial<New<Task>>, base?: Partial<Pick<Task, 'description' | 'tags' | 'subtasks' | 'blocked_by'>>,
+      ) => {
         if (id < 0) return undefined
+        // Sem prazo não há o que repetir: a repetição sai junto, na tela e no servidor.
+        if (patch.due_date === null) patch = { repeat: '', ...patch }
         const saved = await mutate(
           (d) => {
             const task = d.tasks.find((t) => t.id === id)
             if (patch.status_id === undefined || patch.status_id === task?.status_id) return { ...d, tasks: patchById(d.tasks, id, patch) }
             return { ...d, tasks: moveBefore(d.tasks, id, null, { ...patch, done_at: stamp(isDone(d, patch.status_id), task?.done_at) }) }
           },
-          () => write<Task>('PATCH', `tasks/${id}`, () => ({ ...patch, base })),
+          () => write<WithNext<Task>>('PATCH', `tasks/${id}`, () => ({ ...patch, base })),
         )
         const joined = (k: keyof NonNullable<typeof base>) => JSON.stringify(saved?.[k]) !== JSON.stringify(patch[k])
         if (saved && base && (Object.keys(base) as (keyof typeof base)[]).some(joined)) void reload()
@@ -411,7 +502,7 @@ export function useSpaceStore(spaceId: number) {
         undoable('Bookmark excluído', mutate((d) => ({ ...d, bookmarks: without(d.bookmarks, id) }), () => write<Trashed>('DELETE', `bookmarks/${id}`))),
       reload,
     }
-  }, [spaceId, data, missing, error, reload, mutate])
+  }, [spaceId, data, missing, error, reload, plainMutate])
 }
 
 /** O que as telas recebem: o espaço já carregado. */

@@ -3,8 +3,9 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
-import { createApi } from '../server/api.ts'
+import { createApi, deviceToday } from '../server/api.ts'
 import { openDb } from '../server/db.ts'
+import { addDays } from '../shared/repeat.ts'
 import { PALETTE, type SpaceData } from '../shared/types.ts'
 
 // O primeiro espaço é o grande: fica com cerca de 60% das tarefas, metade do total na primeira coluna.
@@ -60,8 +61,8 @@ export function seed(db: DatabaseSync, { tarefas = 1000 } = {}) {
   const chance = (p: number) => rnd() < p
   const lista = <T>(n: number, item: (i: number) => T) => Array.from({ length: n }, (_, i) => item(i))
 
-  const hoje = Date.now()
-  const dia = (n: number) => new Date(hoje + n * 864e5).toISOString().slice(0, 10)
+  const hoje = deviceToday('') // a data local, a mesma que a tela "Hoje" vai usar
+  const dia = (n: number) => addDays(hoje, n)
   const acao = () => `${pick(VERBOS)} ${pick(OBJETOS)}`
 
   function markdown(tamanho: number) {
@@ -88,7 +89,7 @@ export function seed(db: DatabaseSync, { tarefas = 1000 } = {}) {
     const { id } = criar('spaces', { name, icon, color: PALETTE[(i + 1) % PALETTE.length] })
     for (const coluna of colunas) criar('statuses', { space_id: id, name: coluna, color: pick(PALETTE), done: false })
     const { statuses } = api('GET', `spaces/${id}`, new URLSearchParams(), {}) as SpaceData
-    return { id, colunas: statuses.map((s) => s.id) }
+    return { id, colunas: statuses.map((s) => s.id), concluida: statuses.find((s) => s.done)!.id }
   })
 
   for (let i = 0; i < tarefas; i++) {
@@ -107,6 +108,33 @@ export function seed(db: DatabaseSync, { tarefas = 1000 } = {}) {
       subtasks: chance(0.3) ? lista(1 + int(6), (j) => ({ id: `s${j}`, title: acao(), done: chance(0.4) })) : [],
     })
   }
+
+  // Planejar no tempo, sempre nas mesmas tarefas do espaço grande, sem criar nenhuma: as que repetem, as com prazo por
+  // estes dias e as dependências. Num banco pequeno, o que não tem tarefa para receber fica de fora.
+  const grande = espacos[0]!
+  const doGrande = (api('GET', `spaces/${grande.id}`, new URLSearchParams(), {}) as SpaceData).tasks
+  const abertas = doGrande.filter((t) => t.status_id === grande.colunas[0]).map((t) => t.id)
+  const mudar = (id: number | undefined, body: Record<string, unknown>) =>
+    id !== undefined && api('PATCH', `tasks/${id}`, new URLSearchParams(), body)
+  ;(['day', 'week', 'month', 'year'] as const).forEach((repeat, i) =>
+    mudar(abertas[i], { repeat, start_date: null, due_date: dia([0, 2, 5, -1][i]!) }),
+  )
+  ;[0, 0, 1, 3, 6].forEach((n, i) => mudar(abertas[4 + i], { start_date: null, due_date: dia(n) }))
+  const [a, b, c, d, e, f] = abertas.slice(9)
+  const feita = doGrande.find((t) => t.status_id !== grande.colunas[0])?.id
+  if (f !== undefined && feita !== undefined) {
+    api('POST', `tasks/${feita}/move`, new URLSearchParams(), { status_id: grande.concluida })
+    mudar(a, { start_date: dia(1), due_date: dia(3) })
+    mudar(b, { start_date: dia(4), due_date: dia(8), blocked_by: [a] }) // em ordem: começa depois de a outra terminar
+    mudar(c, { start_date: dia(2), due_date: dia(9) })
+    mudar(d, { start_date: dia(4), due_date: dia(6), blocked_by: [c] }) // conflito: começa antes de a outra terminar
+    mudar(e, { blocked_by: [feita] }) // quem bloqueava já foi concluída
+    mudar(f, { start_date: dia(9), due_date: dia(12), blocked_by: [b, d] }) // fim da cadeia, com duas na frente
+  }
+  // Só o servidor grava a data de conclusão, e para ele tudo foi concluído agora. Direto no banco, espalha pelos últimos
+  // 15 dias: cerca de metade fica dentro de "concluídas na semana".
+  db.exec(`UPDATE tasks SET done_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (id % 15) || ' days', '-' || (id % 7) || ' hours')
+    WHERE done_at IS NOT NULL`)
 
   for (let i = 0; i < 50; i++) {
     criar('docs', {

@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, CalendarPlus, Check, ChevronRight, CircleAlert, CircleCheck, SquareKanban } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CalendarPlus, Check, ChevronRight, CircleAlert, CircleCheck, SquareKanban, TriangleAlert } from 'lucide-react'
 import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode,
@@ -8,11 +8,11 @@ import { useNet } from '../api.ts'
 import { addDays, formatDate, fromDay, isOverdue, toDay, today } from '../dates.ts'
 import {
   barBox, diffDates, dragPatch, headerSegments, isMilestone, outside, taskSpan, timeRange, weekday,
-  type Dates, type DragMode, type Segment, type Side, type Span, type Zoom,
+  type Box, type Dates, type DragMode, type Segment, type Side, type Span, type Zoom,
 } from '../gantt-math.ts'
 import { go, href } from '../router.ts'
 import type { LocalTask, SpaceStore, TaskViewProps } from '../store.ts'
-import { colorVar, EmptyState, recall, remember } from '../ui.tsx'
+import { colorVar, EmptyState, recall, remember, RepeatMark, REPEATS } from '../ui.tsx'
 import './Gantt.css'
 import { GANTT_TODAY } from './Shortcuts.tsx'
 
@@ -47,6 +47,28 @@ type View = {
   announce: (text: string) => void
 }
 type RowProps = { task: LocalTask; status: Status | undefined; start: number; end: number; px: number; view: View }
+type Dated = { task: LocalTask; span: Span }
+/**
+ * As dependências de uma tarefa, para a linha dela. `open`: as bloqueadoras ainda não concluídas (vazio se a própria
+ * tarefa está concluída), inteiras, para o conflito acompanhar as datas enquanto a barra é arrastada. `rest`: os
+ * títulos das outras, já em texto.
+ */
+type Deps = { open: LocalTask[]; rest: string }
+/** O mesmo objeto para toda tarefa sem bloqueadoras: a linha memorizada dela não redesenha. */
+const NO_DEPS: Deps = { open: [], rest: '' }
+const list = new Intl.ListFormat('pt-BR')
+/**
+ * Conflito de datas: as bloqueadoras cujo prazo é depois do dia em que a tarefa começa (o início, ou o prazo se ela
+ * não tem início). Começar no dia do prazo da bloqueadora não é conflito. O Gantt só avisa: nunca muda datas sozinho.
+ */
+function clashes({ start_date, due_date }: Dates, open: LocalTask[]): LocalTask[] {
+  const from = start_date ?? due_date
+  return from ? open.filter((b) => b.due_date !== null && from < b.due_date) : []
+}
+/** Folga entre a barra e o trecho vertical da linha de dependência: cabe no respiro antes do título ao lado da barra. */
+const STUB = 6.5
+/** Comprimento da ponta de seta. */
+const HEAD = 5
 
 function describe({ start_date: s, due_date: d }: Dates): string {
   if (s && d) return s === d ? `${formatDate(s)} (1 dia)` : `${formatDate(s)} a ${formatDate(d)} (${toDay(d) - toDay(s) + 1} dias)`
@@ -115,7 +137,7 @@ export function Gantt({ store, tasks, filtering }: TaskViewProps) {
 }
 
 function Chart({ store, byStatus, dated, undated, showDone, onDone, onNew }: {
-  store: SpaceStore; byStatus: Map<number, Status>; dated: { task: LocalTask; span: Span }[]; undated: LocalTask[]
+  store: SpaceStore; byStatus: Map<number, Status>; dated: Dated[]; undated: LocalTask[]
   showDone: boolean; onDone: () => void; onNew: (() => void) | undefined
 }) {
   const [zoom, setZoom] = useState<Zoom>(() => ZOOMS.find((z) => z.value === recall(ZOOM_KEY))?.value ?? 'week')
@@ -298,6 +320,20 @@ function Chart({ store, byStatus, dated, undated, showDone, onDone, onNew }: {
     return () => removeEventListener(GANTT_TODAY, goToday)
   })
 
+  /** Só das tarefas com bloqueadoras (veja Deps). Os títulos vêm do espaço inteiro, e não só do que passa no filtro. */
+  const deps = useMemo(() => {
+    const done = (t: LocalTask) => byStatus.get(t.status_id)?.done
+    const out = new Map<number, Deps>()
+    for (const { task } of dated) {
+      const all = store.blockers(task)
+      if (!all.length) continue
+      const open = done(task) ? [] : all.filter((b) => !done(b))
+      const rest = all.filter((b) => !open.includes(b)).map((b) => (done(b) ? `${b.title} (concluída)` : b.title))
+      out.set(task.id, { open, rest: list.format(rest) })
+    }
+    return out
+  }, [dated, store, byStatus])
+
   const row = { start, end, px, view }
   const vars = {
     '--px': `${px}px`,
@@ -346,11 +382,15 @@ function Chart({ store, byStatus, dated, undated, showDone, onDone, onNew }: {
           <Grid start={start} end={end} zoom={zoom} />
           {width > 0 && (
             <>
-              <ul className="gantt-rows" aria-label="Tarefas com data">
-                {dated.map(({ task }) => (
-                  <TaskRow key={task.id} task={task} status={byStatus.get(task.status_id)} {...row} />
-                ))}
-              </ul>
+              <div className="gantt-dated">
+                {/* Antes da lista: assim o desenho fica por baixo das barras, sem z-index. */}
+                {deps.size > 0 && <Links dated={dated} deps={deps} start={start} end={end} px={px} />}
+                <ul className="gantt-rows" aria-label="Tarefas com data">
+                  {dated.map(({ task }) => (
+                    <TaskRow key={task.id} task={task} status={byStatus.get(task.status_id)} {...row} {...(deps.get(task.id) ?? NO_DEPS)} />
+                  ))}
+                </ul>
+              </div>
               {undated.length > 0 && (
                 <>
                   <div className="gantt-row gantt-group">
@@ -412,6 +452,61 @@ const Grid = memo(function Grid({ start, end, zoom }: Span & { zoom: Zoom }) {
       <b />
     </div>
   )
+})
+
+/**
+ * As dependências, num desenho só, por baixo das barras: do fim da bloqueadora ao início da bloqueada, em cotovelo.
+ * Só liga tarefas que têm barra (ou marco) na faixa desenhada; a mesma informação está em palavras no rótulo da barra.
+ * Enquanto uma barra é arrastada o desenho inteiro some (regra de .gantt-dated no CSS): as datas do arraste só existem
+ * dentro da linha dela.
+ * ponytail: um <path> por dependência, custo linear; com centenas delas, desenhar só as visíveis se medir lentidão.
+ */
+const Links = memo(function Links({ dated, deps, start, end, px }: Span & { dated: Dated[]; deps: Map<number, Deps>; px: number }) {
+  const svg = useRef<SVGSVGElement>(null)
+  /** Altura de uma linha, em px (o --row do CSS): muda com o toque e com o celular deitado. */
+  const [row, setRow] = useState(0)
+  useLayoutEffect(() => {
+    const rows = svg.current!.parentElement!
+    const measure = () => setRow(rows.querySelector<HTMLElement>('li')?.offsetHeight ?? 0)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(rows)
+    return () => observer.disconnect()
+  }, [])
+
+  /** Onde está a barra de cada tarefa: `y` é o meio dela. */
+  const at = new Map<number, { y: number; box: Box }>()
+  dated.forEach(({ task, span }, i) => {
+    if (outside({ left: span.start, right: span.end + 1 }, { left: start, right: end + 1 })) return
+    at.set(task.id, { y: i * row + (row - 1) / 2, box: barBox(span, { start, end }, px, isMilestone(task)) })
+  })
+  const calm: ReactNode[] = []
+  /** As de conflito vão por último, para ficarem por cima das outras. */
+  const hot: ReactNode[] = []
+  for (const { task } of row ? dated : []) {
+    const to = at.get(task.id)
+    if (!to) continue
+    const clash = clashes(task, deps.get(task.id)?.open ?? [])
+    for (const id of task.blocked_by) {
+      const from = at.get(id)
+      if (!from) continue
+      const x1 = from.box.left + from.box.width
+      // A ponta para 1 px antes da barra, para aparecer inteira.
+      const x2 = to.box.left - 1
+      const out = Math.round(x1) + STUB
+      let d = `M${x1} ${from.y}H${out}`
+      if (x2 - out < STUB + HEAD) {
+        // A bloqueada começa antes de haver espaço para a seta: a linha volta pelo respiro entre a barra da bloqueadora
+        // e a borda da linha dela (3 px depois da barra), do lado em que está a bloqueada.
+        const mid = from.y + Math.sign(to.y - from.y) * ((row - 1) / 2 - 2.5)
+        d += `V${mid}H${Math.round(x2) - STUB}`
+      }
+      d += `V${to.y}H${x2}M${x2 - HEAD} ${to.y - 3.5}L${x2} ${to.y}L${x2 - HEAD} ${to.y + 3.5}`
+      const conflict = clash.some((b) => b.id === id)
+      ;(conflict ? hot : calm).push(<path key={`${id}-${task.id}`} className={conflict ? 'clash' : undefined} d={d} />)
+    }
+  }
+  return <svg ref={svg} className="gantt-links" aria-hidden>{calm}{hot}</svg>
 })
 
 /**
@@ -487,7 +582,7 @@ function trackDrag(
 /** Edição ainda não gravada. `base` são as datas de quando ela começou; `keys` = feita pelo teclado. */
 type Draft = { base: Dates; dates: Dates; mode: DragMode; keys: boolean }
 
-const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: RowProps) {
+const TaskRow = memo(function TaskRow({ task, status, start, end, px, view, open, rest }: RowProps & Deps) {
   const [draft, setDraft] = useState<Draft | null>(null)
   const current = useRef<Draft | null>(null)
   const cancelDrag = useRef<() => void>(undefined)
@@ -578,7 +673,16 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: Ro
   const done = status?.done ?? false
   const late = isOverdue({ ...task, ...dates }, status)
   const when = describe(dates)
-  const label = [task.title, when, status?.name, late && 'Atrasada', task.pending && 'Ainda não gravada'].filter(Boolean)
+  // Com as datas do arraste: a palavra "conflito" aparece e some enquanto a barra é movida.
+  const clash = clashes(dates, open)
+  const why = clash.length ? `começa antes de ${list.format(clash.map((b) => b.title))} terminar${clash.length > 1 ? 'em' : ''}` : ''
+  // O que as linhas de dependência desenham também está aqui, em palavras.
+  const label = [
+    task.title, when, status?.name, late && 'Atrasada',
+    task.repeat && `Repete: ${REPEATS.find((r) => r.value === task.repeat)?.label.toLowerCase()}`,
+    open.length > 0 && `Bloqueada por ${list.format(open.map((b) => b.title))}`, rest && `Depende de ${rest}`,
+    why && `Conflito: ${why}`, task.pending && 'Ainda não gravada',
+  ].filter(Boolean)
   // Ainda não gravada: aparece esmaecida (é o estilo de todo botão desligado) e não abre nem é arrastada.
   const common = { id: `gantt-${task.id}`, type: 'button', 'aria-label': label.join(', '), title: label.join('\n'), disabled: task.pending } as const
 
@@ -640,7 +744,7 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view }: Ro
   }
   return (
     <li className={draft ? 'gantt-row active' : 'gantt-row'}>
-      <Name task={task} status={status} late={late} view={view} focusable={false} />
+      <Name task={task} status={status} late={late} clash={why} view={view} focusable={false} />
       <div className="gantt-lane">{bar}{far}</div>
     </li>
   )
@@ -707,9 +811,9 @@ const UndatedRow = memo(function UndatedRow({ task, status, start, end, px, view
   )
 })
 
-/** Com barra na linha, o nome sai da ordem do Tab: a barra já abre a mesma tarefa. */
-function Name({ task, status, late, view, focusable }: {
-  task: LocalTask; status: Status | undefined; late: boolean; view: View; focusable: boolean
+/** Com barra na linha, o nome sai da ordem do Tab: a barra já abre a mesma tarefa. `clash`: o porquê do conflito de datas. */
+function Name({ task, status, late, clash, view, focusable }: {
+  task: LocalTask; status: Status | undefined; late: boolean; clash?: string; view: View; focusable: boolean
 }) {
   return (
     <div className="gantt-name">
@@ -719,7 +823,9 @@ function Name({ task, status, late, view, focusable }: {
       >
         <span className="dot" style={colorVar(status?.color ?? PALETTE[0])} />
         <span>{task.title}</span>
-        {late && <span className="gantt-late"><CircleAlert size={14} aria-hidden /><span>atrasada</span></span>}
+        <RepeatMark repeat={task.repeat} />
+        {late && <span className="gantt-late" title="atrasada"><CircleAlert size={14} aria-hidden /><span>atrasada</span></span>}
+        {clash && <span className="gantt-late" title={clash}><TriangleAlert size={14} aria-hidden /><span>conflito</span></span>}
       </button>
       {task.pending && <Sending />}
     </div>

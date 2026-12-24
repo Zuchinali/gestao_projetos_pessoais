@@ -81,6 +81,9 @@ hr { border: 0; border-top: 1px dashed var(--line); margin: 4px 0; }
 /* Âmbar quer dizer "em andamento": termina com o cursor piscando (o bloco de .cursor, acima). */
 .tag { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 0 7px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink-dim); font: 400 12px/19px var(--font-mono); }
 .tag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Selo "bloqueada" (cadeado + a palavra) e ícone de "repete" (BlockedBadge e RepeatMark, em ui.tsx): no cartão, no painel, no Gantt e na tela Hoje. Sem cor própria. */
+.blocked-badge, .repeat-mark { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-dim); white-space: nowrap; }
+.blocked-badge { font: 400 12px/18px var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
 
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: var(--tap); padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius); background: none; color: var(--ink-dim); font: 500 13px/1.3 var(--font-mono); text-decoration: none; white-space: nowrap; transition: border-color var(--ease), color var(--ease), background var(--ease); }
 .btn-primary { border-color: var(--accent); background: var(--accent-dim); color: var(--accent); font-weight: 600; }
@@ -218,11 +221,16 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .space-row { display: flex; align-items: center; border-radius: var(--radius); }
 @media (hover: hover) { .space-row:hover .space-link { color: var(--accent); } }
 .space-row.active { background: var(--accent-dim); }
-.space-link { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; min-height: calc(var(--tap) + 4px); padding: 3px 4px 3px 7px; border-radius: var(--radius); color: var(--ink); font: 400 13px/1.4 var(--font-mono); text-decoration: none; transition: color var(--ease); }
+.space-link, .today-link { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; min-height: calc(var(--tap) + 4px); padding: 3px 4px 3px 7px; border-radius: var(--radius); color: var(--ink); font: 400 13px/1.4 var(--font-mono); text-decoration: none; transition: color var(--ease); }
 .space-link span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Para dentro: a lista rola e cortaria o contorno. */
 .space-link:focus-visible { outline-offset: -2px; }
 .active .space-link { color: var(--accent); font-weight: 600; }
+/* "Hoje", acima dos espaços: uma linha como a deles, com o contador de atrasadas e de hoje no fim. */
+.today-link { flex: none; margin: 0 2px 10px; padding: 3px 9px; }
+.today-link[aria-current] { background: var(--accent-dim); color: var(--accent); font-weight: 600; }
+@media (hover: hover) { .today-link:hover { color: var(--accent); } }
+.nav-count { margin-left: auto; color: var(--ink-dim); font: 400 12px/1 var(--font-mono); }
 .space-icon { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border: 1px solid; border-radius: var(--radius); background: var(--bg); color: var(--c); font: 700 12px/1 var(--font-mono); }
 .sidebar-foot { display: grid; gap: 2px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .sidebar-foot :is(a, button) { justify-content: flex-start; padding: 0 8px; font-size: 12px; font-weight: 400; }
@@ -323,7 +331,7 @@ kbd { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(-
 .trash-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Apertado: a resposta ao toque e ao clique, igual em todo controle. Entra na hora (um toque dura menos que a transição) e sai suave. Fica depois das regras de cada um, para valer sobre elas. */
-.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .menu-item:active:not(:disabled), .segments > :active, .icon-grid button:active, .tab:active, .space-link:active, .search-row:active { background: var(--pressed); color: var(--accent); transition-duration: 0s; }
+.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .menu-item:active:not(:disabled), .segments > :active, .icon-grid button:active, .tab:active, .space-link:active, .today-link:active, .search-row:active { background: var(--pressed); color: var(--accent); transition-duration: 0s; }
 .menu-item:active > svg { color: inherit; }
 .btn-danger:active:not(:disabled), .menu-item.danger:active:not(:disabled) { background: color-mix(in srgb, var(--danger) 26%, transparent); color: var(--danger); }
 /* Cartões do Quadro e dos Bookmarks: só o traço, porque verde em área grande não entra. */

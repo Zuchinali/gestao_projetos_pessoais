@@ -56,7 +56,11 @@ export function TaskActionsHost({ spaces }: { spaces: Space[] }) {
     <Dialog title="Mover para outro espaço" onClose={() => setMoving(null)}>
       {others.length ? (
         <>
-          <p className="muted">“{m.task.title}” vai para a primeira coluna não concluída do espaço escolhido.</p>
+          <p className="muted">
+            “{m.task.title}” vai para a primeira coluna não concluída do espaço escolhido.
+            {/* Dependência vale dentro de um espaço: o servidor corta as dela ao mover, e mover de volta não as devolve. */}
+            {m.store.blockers(m.task).length + m.store.blocking(m.task).length > 0 && ' As dependências dela neste espaço serão removidas.'}
+          </p>
           <ul className="pick-list">
             {others.map((s, i) => (
               <li key={s.id}>

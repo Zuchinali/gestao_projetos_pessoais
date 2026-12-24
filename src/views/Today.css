@@ -1,0 +1,27 @@
+/* Hoje (views/Today.tsx): as seções como as da Lixeira; cada tarefa numa linha, com o botão de concluir à esquerda. */
+.today { display: grid; align-content: start; gap: 18px; max-width: 820px; margin: 0 auto; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
+/* Recebe o foco quando a última linha com botão some: sem contorno, que daria a volta na tela inteira. */
+.today:focus { outline: none; }
+.today-head { display: flex; align-items: center; justify-content: flex-end; min-height: var(--tap); }
+.today-note { color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); }
+.today section { display: grid; gap: 8px; }
+/* Quantas há na seção, ao lado do título. */
+.today .prompt > span { margin-left: 6px; color: var(--ink-dim); font-weight: 400; }
+.today-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.today-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px 8px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); }
+/* O lugar do botão de concluir. Nas concluídas é só a marca, no verde que quer dizer "concluído". */
+.today-check { display: inline-grid; place-items: center; flex: none; width: var(--tap); height: var(--tap); color: var(--accent); }
+button.today-check { border: 1px solid var(--line-strong); color: var(--ink-dim); transition: border-color var(--ease), color var(--ease); }
+@media (hover: hover) { button.today-check:hover:not(:disabled) { border-color: var(--accent); } }
+.today-main { display: grid; flex: 1; min-width: 0; }
+/* Uma linha de título tem a altura do alvo de toque (21px de texto + o respiro); título longo quebra em mais linhas. */
+.today-title { padding: calc((var(--tap) - 21px) / 2) 0; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; transition: color var(--ease); }
+@media (hover: hover) { .today-title:hover { color: var(--accent); } }
+.today-title:active { color: var(--accent); }
+.today-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-width: 0; color: var(--ink-dim); font: 400 12px/20px var(--font-mono); }
+.today-meta > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.today-meta > .today-late { color: var(--danger); font-weight: 600; }
+
+@media (max-width: 760px) {
+  .today { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+}

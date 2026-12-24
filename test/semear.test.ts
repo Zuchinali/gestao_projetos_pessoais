@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { seed } from '../scripts/semear.ts'
 import { createApi } from '../server/api.ts'
 import { openDb } from '../server/db.ts'
-import type { Doc, Space, SpaceData } from '../shared/types.ts'
+import type { Agenda, Doc, Space, SpaceData } from '../shared/types.ts'
 
 test('semear cria um banco válido com a distribuição pedida', () => {
   const db = openDb(':memory:')
@@ -69,4 +69,32 @@ test('a linha de comando cria o arquivo e nunca escreve sobre um banco', () => {
   } finally {
     rmSync(pasta, { recursive: true, force: true })
   }
+})
+
+test('semear deixa o que a fase de planejar no tempo precisa: repetição, dependências, prazos por estes dias e concluídas', () => {
+  const db = openDb(':memory:')
+  seed(db, { tarefas: 60 })
+  const api = createApi(db)
+  const get = (path: string) => api('GET', path, new URLSearchParams(), {})
+  const [grande] = (get('spaces') as Space[]).map((s) => get(`spaces/${s.id}`) as SpaceData)
+  const tarefas = grande!.tasks
+  const porId = new Map(tarefas.map((t) => [t.id, t]))
+
+  assert.deepEqual(tarefas.filter((t) => t.repeat).map((t) => t.repeat).sort(), ['day', 'month', 'week', 'year'])
+  assert.ok(tarefas.filter((t) => t.repeat).every((t) => t.due_date && !t.done_at), 'as que repetem têm prazo e estão abertas')
+
+  const ligacoes = tarefas.flatMap((t) => t.blocked_by.map((b) => [t, porId.get(b)!] as const))
+  assert.equal(ligacoes.length, 5)
+  assert.ok(ligacoes.some(([t, b]) => t.start_date! > b.due_date!), 'uma em ordem')
+  assert.ok(ligacoes.some(([t, b]) => t.start_date && b.due_date && t.start_date < b.due_date), 'uma com conflito de datas')
+  assert.ok(ligacoes.some(([, b]) => b.done_at), 'uma com a bloqueadora já concluída')
+  assert.ok(tarefas.some((t) => t.blocked_by.length === 2), 'uma com duas bloqueadoras')
+
+  const agenda = get('agenda') as Agenda
+  assert.ok(agenda.overdue.length > 0 && agenda.today.length >= 3 && agenda.week.length >= 5, JSON.stringify(Object.entries(agenda).map(([k, v]) => [k, v.length])))
+  const concluidas = (db.prepare('SELECT count(*) AS n FROM tasks WHERE done_at IS NOT NULL').get() as { n: number }).n
+  assert.ok(agenda.done.length > 0 && agenda.done.length < concluidas, `concluídas na semana: ${agenda.done.length} de ${concluidas}`)
+
+  // Banco pequeno: o que não cabe fica de fora, sem erro.
+  for (const n of [0, 1, 5, 12, 29]) seed(openDb(':memory:'), { tarefas: n })
 })

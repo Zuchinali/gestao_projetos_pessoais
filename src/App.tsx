@@ -1,16 +1,17 @@
 import {
-  ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, ChartNoAxesGantt, CircleAlert, CircleDollarSign, CloudAlert, Download,
+  ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, CalendarCheck, ChartNoAxesGantt, CircleAlert, CircleDollarSign, CloudAlert, Download,
   Dumbbell, FileText, FolderPlus, Gamepad2, Heart, House, Keyboard, LibraryBig, Lightbulb, ListFilter, LogOut, MenuIcon,
   MoreHorizontal, Palette, Pencil, Plane, Plus, Rocket, RotateCw, Search, ShoppingCart, Sprout, SquareKanban, Tag, Target, Trash2,
   Wrench, type LucideIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import type { Space, SpaceData } from '../shared/types.ts'
 import { getNet, login, logout, read, useNet } from './api.ts'
 import { today } from './dates.ts'
 import { filterTasks, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
-import { closeItem, go, href, TABS, useRoute, type Route, type Tab } from './router.ts'
-import { useSpaces, useSpaceStore, useTrash, type SpaceStore, type TaskViewProps } from './store.ts'
+import { useAgendaCount } from './reminders.ts'
+import { closeItem, go, href, TABS, useRoute, type Page, type Route, type Tab } from './router.ts'
+import { useAgenda, useSpaces, useSpaceStore, useTrash, type SpaceStore, type TaskViewProps } from './store.ts'
 import {
   ColorPicker, colorVar, confirmDialog, Dialog, EmptyState, Field, IconButton, Menu, nextColor, Overlays, PRIORITIES, recall, remember,
   reopen, SaveState, ThemeToggle, toast, toggleTheme,
@@ -24,6 +25,7 @@ import { SearchPalette, type Command } from './views/Search.tsx'
 import { GANTT_TODAY, Shortcuts } from './views/Shortcuts.tsx'
 import { TaskActionsHost } from './views/task-actions.tsx'
 import { PriorityFlag, TaskPanel } from './views/TaskPanel.tsx'
+import { Today } from './views/Today.tsx'
 import { Trash } from './views/Trash.tsx'
 
 const TAB_INFO: Record<Tab, { label: string; icon: typeof FileText }> = {
@@ -32,6 +34,7 @@ const TAB_INFO: Record<Tab, { label: string; icon: typeof FileText }> = {
   docs: { label: 'Docs', icon: FileText },
   bookmarks: { label: 'Bookmarks', icon: BookmarkIcon },
 }
+const PAGE_TITLE: Record<Page, string> = { hoje: 'Hoje', lixeira: 'Lixeira' }
 const LAST_SPACE = 'ultimo-espaco'
 /** A aba em que cada espaço foi deixado: é nela que ele abre de novo. */
 const LAST_TAB = 'aba:'
@@ -132,6 +135,8 @@ function Shell() {
   /** Muda quando um espaço é excluído: se a Lixeira é a tela aberta, ela relê a lista, que não saberia do item novo. */
   const [trashRev, setTrashRev] = useState(0)
   const space = spaces?.find((s) => s.id === route.spaceId)
+  /** Atrasadas + para hoje, ao lado de "Hoje" e no título da aba; `day` refaz a tela Hoje quando o dia vira. */
+  const { count, day } = useAgendaCount()
 
   // Sem espaço na URL (ou um que não existe mais): abre o último usado, ou o primeiro, na aba em que foi deixado.
   useEffect(() => {
@@ -175,7 +180,8 @@ function Shell() {
           field.focus()
           field.select()
         } else setSearching(true)
-      } else if (!spaceId) return
+      } else if (key === 'h') go({ page: 'hoje' })
+      else if (!spaceId) return
       else if (tab) go({ spaceId, tab })
       else if (key === 'n') setCreating('task')
       else if (key === 't' && route.tab === 'gantt') dispatchEvent(new Event(GANTT_TODAY))
@@ -201,7 +207,7 @@ function Shell() {
   }
   useEffect(() => {
     if (!drawer) return
-    nav.current!.querySelector<HTMLElement>('.space-link, button')?.focus()
+    nav.current!.querySelector<HTMLElement>('a, button')?.focus()
     const off = new AbortController()
     const opts = { signal: off.signal }
     addEventListener('popstate', () => setDrawer(false), opts)
@@ -216,10 +222,23 @@ function Shell() {
       toggle.current?.focus()
     }
   }, [drawer])
-  // Com um espaço aberto, quem escreve o título da aba do navegador é o SpaceView.
+  // Com um espaço aberto, quem escreve o título da aba do navegador é o SpaceView. O contador só entra na tela Hoje.
   useEffect(() => {
-    if (!space) document.title = route.page ? 'Lixeira · Projetos' : 'Projetos'
-  }, [space, route.page])
+    if (space) return
+    const counted = route.page === 'hoje' && count > 0 ? `(${count}) ` : ''
+    document.title = route.page ? `${counted}${PAGE_TITLE[route.page]} · Projetos` : 'Projetos'
+  }, [space, route.page, count])
+  /** Link de página na barra lateral. Na gaveta do celular, a entrada dela no histórico dá lugar à da página (como nos espaços). */
+  const pageLink = (page: Page) => ({
+    href: href({ page }),
+    'aria-current': route.page === page ? ('page' as const) : undefined,
+    onClick: (e: MouseEvent) => {
+      if (!drawer) return
+      e.preventDefault()
+      if (route.page === page) closeDrawer()
+      else go({ page }, { replace: true })
+    },
+  })
 
   async function save(values: Pick<Space, 'name' | 'color' | 'icon'>) {
     setEditing(null)
@@ -268,6 +287,7 @@ function Shell() {
           { kind: 'ação' as const, label: 'Novo doc', run: () => setCreating('doc') },
         ]
       : []),
+    { kind: 'ação', label: 'Hoje', run: () => go({ page: 'hoje' }) },
     { kind: 'ação', label: 'Lixeira', run: () => go({ page: 'lixeira' }) },
     { kind: 'ação', label: 'Trocar tema', run: toggleTheme },
     { kind: 'ação', label: 'Atalhos', run: () => setHelp(true) },
@@ -292,6 +312,11 @@ function Shell() {
         Pular para o conteúdo
       </a>
       <nav ref={nav} className={drawer ? 'sidebar open' : 'sidebar'} aria-label="Espaços">
+        <a className="today-link" title="Hoje (H)" aria-keyshortcuts="H" {...pageLink('hoje')}>
+          <CalendarCheck size={16} aria-hidden />
+          <span>Hoje</span>
+          {count > 0 && <span className="nav-count num">{count}<span className="sr-only"> atrasadas ou para hoje</span></span>}
+        </a>
         <div className="sidebar-head">
           <h2 className="prompt">Espaços</h2>
           <IconButton label="Novo espaço" onClick={() => setEditing('new')}><Plus size={18} /></IconButton>
@@ -329,18 +354,7 @@ function Shell() {
           ))}
         </ul>
         <div className="sidebar-foot">
-          <a
-            className="btn btn-ghost" href={href({ page: 'lixeira' })} aria-current={route.page ? 'page' : undefined}
-            onClick={(e) => {
-              if (!drawer) return
-              // Como nos espaços: a entrada da gaveta no histórico dá lugar à da lixeira.
-              e.preventDefault()
-              if (route.page) closeDrawer()
-              else go({ page: 'lixeira' }, { replace: true })
-            }}
-          >
-            <Trash2 size={16} /> Lixeira
-          </a>
+          <a className="btn btn-ghost" {...pageLink('lixeira')}><Trash2 size={16} /> Lixeira</a>
           <button type="button" className="btn btn-ghost" title="Atalhos de teclado (?)" onClick={() => setHelp(true)}><Keyboard size={16} /> Atalhos</button>
           <a className="btn btn-ghost" href="/api/backup" download={`projetos-${today()}.db`}><Download size={16} /> Baixar backup</a>
           <button type="button" className="btn btn-ghost" onClick={logout}><LogOut size={16} /> Sair</button>
@@ -370,7 +384,7 @@ function Shell() {
               </nav>
             </>
           )}
-          {route.page && <div className="topbar-space"><h1>Lixeira</h1></div>}
+          {route.page && <div className="topbar-space"><h1>{PAGE_TITLE[route.page]}</h1></div>}
           <SaveState />
           <IconButton label="Buscar" title="Buscar (Ctrl+K)" aria-keyshortcuts="Control+K" onClick={() => setSearching(true)}>
             <Search size={18} />
@@ -386,7 +400,9 @@ function Shell() {
           <ThemeToggle />
         </header>
         <main ref={view} className="view">
-          {route.page ? (
+          {route.page === 'hoje' ? (
+            <TodayPage key={day} />
+          ) : route.page ? (
             <TrashPage key={trashRev} onSpaceRestored={reload} />
           ) : space ? (
             <SpaceView
@@ -440,6 +456,13 @@ function TrashPage({ onSpaceRestored }: { onSpaceRestored: () => Promise<void> }
   const { items, ...trash } = useTrash()
   if (!items) return trash.error ? <LoadError message={trash.error} retry={trash.reload} /> : <Loading />
   return <Trash trash={{ ...trash, items }} onSpaceRestored={onSpaceRestored} />
+}
+
+/** A tela Hoje, com o mesmo "carregando" (ou o erro) das outras. */
+function TodayPage() {
+  const { agenda, error, reload, complete } = useAgenda()
+  if (!agenda) return error ? <LoadError message={error} retry={reload} /> : <Loading />
+  return <Today agenda={agenda} complete={complete} />
 }
 
 function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {

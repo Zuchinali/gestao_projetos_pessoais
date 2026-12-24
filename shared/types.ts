@@ -31,7 +31,23 @@ export type Task = {
   created_at: string
   /** Quando entrou numa coluna concluída (ISO); null fora delas. Só o servidor grava. */
   done_at: string | null
+  /** Só com prazo. Ao concluir, o servidor cria a próxima e esta volta a ''. */
+  repeat: Repeat
+  /** Ids das tarefas do mesmo espaço que bloqueiam esta. Só vêm as que existem: as que estão na lixeira voltam ao restaurar. */
+  blocked_by: number[]
 }
+
+/** De quanto em quanto tempo a tarefa repete; '' = não repete. */
+export type Repeat = '' | 'day' | 'week' | 'month' | 'year'
+
+/** Resposta de uma gravação que concluiu tarefas que repetem: `next` traz as próximas, que o servidor acabou de criar. */
+export type WithNext<T> = T & { next?: Task[] }
+
+/** Tarefa na tela "Hoje": com o nome do espaço, a coluna e a primeira coluna concluída do espaço (null se não há). */
+export type AgendaItem = Task & { space: string; status: { name: string; color: string }; done_status_id: number | null }
+/** Tarefas com prazo de todos os espaços: `overdue`, `today` e `week` (amanhã até hoje + 7) são as não concluídas, por
+ * prazo, prioridade e título; `done` são as concluídas nos últimos 7 dias, da mais recente à mais antiga, até 50. */
+export type Agenda = { overdue: AgendaItem[]; today: AgendaItem[]; week: AgendaItem[]; done: AgendaItem[] }
 
 export type DocMeta = { id: number; space_id: number; title: string; updated_at: string; rev: number }
 export type Doc = DocMeta & { content: string }

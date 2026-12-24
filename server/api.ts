@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { addDays, fromDay, nextDate, toDay } from '../shared/repeat.ts'
 import { plain } from '../shared/text.ts'
-import type { Restored, SearchHit, TrashKind } from '../shared/types.ts'
+import type { Agenda, AgendaItem, Repeat, Restored, SearchHit, TrashKind } from '../shared/types.ts'
 import { tx } from './db.ts'
 
 export class HttpError extends Error {
@@ -36,11 +37,29 @@ const id: Check = (v) => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as n
 const flag: Check = (v) => (typeof v === 'boolean' ? Number(v) : bad('Valor inválido.'))
 const priority: Check = (v) =>
   Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 4 ? (v as number) : bad('Prioridade inválida.')
-const date: Check = (v) => {
-  if (v === null) return null
-  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return bad('Data inválida.')
+const isDate = (v: unknown): v is string => {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false
   const d = new Date(`${v}T00:00:00Z`)
-  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v) ? v : bad('Data inválida.')
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v)
+}
+const date: Check = (v) => (v === null || isDate(v) ? v : bad('Data inválida.'))
+const repeat: Check = (v) =>
+  typeof v === 'string' && ['', 'day', 'week', 'month', 'year'].includes(v) ? v : bad('Repetição inválida.')
+const MAX_BLOCKERS = 20
+const TOO_MANY_BLOCKERS = `Uma tarefa pode ser bloqueada por no máximo ${MAX_BLOCKERS} outras.`
+const blockedBy: Check = (v) => {
+  if (!Array.isArray(v)) return bad('Dependências inválidas.')
+  if (v.length > MAX_BLOCKERS) return bad(TOO_MANY_BLOCKERS)
+  return JSON.stringify([...new Set(v.map(id))])
+}
+
+/**
+ * O "hoje" de quem está usando: a data do aparelho (cabeçalho X-Today), aceita só se estiver a no máximo 1 dia da data
+ * local do servidor, que é o quanto dois fusos podem diferir. Fora disso, ou malformada, vale a do servidor.
+ */
+export function deviceToday(header: string, now = new Date()): string {
+  const server = fromDay(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000)
+  return isDate(header) && Math.abs(toDay(header) - toDay(server)) <= 1 ? header : server
 }
 const url: Check = (v) => {
   const s = text('Link', 2000, true)(v) as string
@@ -77,6 +96,8 @@ const TABLES = {
     due_date: date,
     tags,
     subtasks,
+    repeat,
+    blocked_by: blockedBy,
   },
   docs: { space_id: id, title: text('Título', 300, true), content: text('Conteúdo', 2_000_000) },
   bookmarks: { space_id: id, url, title: text('Título', 300, true), description: text('Descrição', 2000) },
@@ -86,7 +107,7 @@ const TABLES = {
  * A tela manda em `base` o que ela tinha antes da mudança. Se outro aparelho mexeu nesse meio-tempo, as duas mudanças
  * são juntadas em vez de a última apagar a outra.
  */
-type Item = { id: string }
+type Item = { id: string | number }
 export function mergeList<T extends Item>(base: T[], mine: T[], theirs: T[]): T[] {
   const find = (list: T[], x: T) => list.find((y) => y.id === x.id)
   const kept = theirs.flatMap((now) => {
@@ -191,6 +212,7 @@ function present(table: Table, row: Row): Row {
   if (table === 'tasks') {
     r.tags = JSON.parse(r.tags as string)
     r.subtasks = JSON.parse(r.subtasks as string)
+    r.blocked_by = JSON.parse(r.blocked_by as string)
   }
   // O texto do doc só vai em GET docs/<id>; quem acabou de gravar já o tem.
   if (table === 'docs') delete r.content
@@ -224,7 +246,81 @@ export function createApi(db: DatabaseSync) {
   // ponytail: olha todas as tarefas do banco a cada mudança de coluna; restringir ao espaço se a medida com 1.000 pedir.
   const syncDone = db.prepare(`
     UPDATE tasks SET done_at = CASE WHEN done_at IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END
-    WHERE (done_at IS NULL) = (SELECT done FROM statuses WHERE id = tasks.status_id)`)
+    WHERE (done_at IS NULL) = (SELECT done FROM statuses WHERE id = tasks.status_id)
+    RETURNING *`)
+
+  // O "hoje" de quem fez o pedido em andamento. `handle` preenche antes de cada um; tudo aqui é síncrono, não há dois ao mesmo tempo.
+  let today = ''
+
+  const existsIn = db.prepare('SELECT 1 FROM tasks WHERE id = ? AND space_id = ?')
+  /** A tarefa como a tela vê. Em blocked_by só vai quem existe no mesmo espaço: quem está na lixeira continua guardado e volta ao restaurar. */
+  function showTask(row: Row): Row {
+    const t = present('tasks', row) as Record<string, unknown>
+    t.blocked_by = (t.blocked_by as number[]).filter((b) => existsIn.get(b, row.space_id!))
+    return t as Row
+  }
+  const show = (table: Table, row: Row) => (table === 'tasks' ? showTask(row) : present(table, row))
+  const withNext = <T extends object>(result: T, next: Row[]) => (next.length ? { ...result, next } : result)
+
+  /**
+   * A próxima de uma tarefa que repete e acabou de ser concluída: no fim da primeira coluna não concluída do espaço dela,
+   * com as datas avançadas e as subtarefas desmarcadas. A concluída deixa de repetir, então reabrir e concluir de novo
+   * não cria outra. Sem coluna não concluída nada é criado e ela continua repetindo.
+   */
+  function spawn(t: Row): Row[] {
+    const statusId = one('SELECT id FROM statuses WHERE space_id = ? AND done = 0 ORDER BY position, id LIMIT 1', t.space_id)?.id
+    const due = nextDate(t.due_date as string, t.repeat as Exclude<Repeat, ''>, today)
+    if (statusId === undefined || !isDate(due)) return [] // sem onde pôr, ou a data passou do ano 9999
+    const shift = toDay(due) - toDay(t.due_date as string)
+    const newId = insert('tasks', {
+      space_id: t.space_id!, status_id: statusId, title: t.title!, description: t.description!, priority: t.priority!,
+      tags: t.tags!, repeat: t.repeat!, due_date: due, start_date: t.start_date && addDays(t.start_date as string, shift),
+      subtasks: JSON.stringify(JSON.parse(t.subtasks as string).map((s: object) => ({ ...s, done: false }))),
+      position: nextPosition('tasks', statusId),
+    })
+    db.prepare("UPDATE tasks SET repeat = '' WHERE id = ?").run(t.id!)
+    return [showTask(get('tasks', newId))]
+  }
+
+  /** Acerta as datas de conclusão e cria a próxima de cada tarefa que repete e passou a concluída agora. Devolve as criadas. */
+  const settle = (): Row[] => (syncDone.all() as Row[]).flatMap((t) => (t.done_at && t.repeat && t.due_date ? spawn(t) : []))
+
+  /** Quem bloqueia cada tarefa do espaço, como está guardado. */
+  const blockersIn = (spaceId: SQLInputValue) =>
+    new Map(all('SELECT id, blocked_by FROM tasks WHERE space_id = ?', spaceId).map((r) => [r.id as number, JSON.parse(r.blocked_by as string) as number[]]))
+  /** Seguindo "bloqueada por" a partir de `from`, só por tarefas que existem: chega em `target`? */
+  function reaches(from: number[], target: number, graph: Map<number, number[]>): boolean {
+    const seen = new Set<number>()
+    const stack = [...from]
+    while (stack.length) {
+      const x = stack.pop()!
+      if (x === target) return true
+      if (!seen.has(x)) stack.push(...(graph.get(x) ?? []))
+      seen.add(x)
+    }
+    return false
+  }
+
+  /**
+   * A lista de quem bloqueia a tarefa, pronta para gravar: o que a tela mandou juntado com o que está guardado, como as
+   * etiquetas. Sem `base`, vale o que a tela via: o guardado menos quem está na lixeira, que assim continua guardado.
+   * `task` é a tarefa como está guardada; a que ainda vai ser criada só tem o espaço.
+   */
+  function blockers(task: Row, mine: string, base: unknown): string {
+    const graph = blockersIn(task.space_id!)
+    const stored = JSON.parse((task.blocked_by as string | undefined) ?? '[]') as number[]
+    const items = (ids: number[]) => ids.map((b) => ({ id: b }))
+    const was = base === undefined ? stored.filter((b) => graph.has(b)) : (JSON.parse(blockedBy(base) as string) as number[])
+    const ids = mergeList(items(was), items(JSON.parse(mine)), items(stored)).map((b) => b.id)
+    if (ids.includes(task.id as number)) bad('Uma tarefa não pode bloquear a si mesma.')
+    // O que já estava guardado não é conferido de novo: pode ser de uma tarefa que está na lixeira.
+    if (ids.some((b) => !graph.has(b) && !stored.includes(b))) bad('A tarefa que bloqueia precisa ser do mesmo espaço.')
+    if (ids.filter((b) => graph.has(b)).length > MAX_BLOCKERS) bad(TOO_MANY_BLOCKERS)
+    if (task.id !== undefined && reaches(ids, task.id as number, graph)) bad('Isso criaria um círculo de dependências.')
+    // ponytail: id de tarefa apagada de vez da lixeira fica guardado para sempre (não aparece nem atrapalha); limpar
+    // junto com a purga da lixeira se um dia essas listas pesarem.
+    return JSON.stringify(ids)
+  }
 
   /** A coluna em que entra o que chega de fora ao espaço: a primeira não concluída, ou a primeira. */
   const firstStatus = (spaceId: number) =>
@@ -234,6 +330,7 @@ export function createApi(db: DatabaseSync) {
   function checkTask(t: Row) {
     if (t.start_date && t.due_date && t.start_date > t.due_date) bad('O início precisa ser antes do prazo.')
     if (get('statuses', t.status_id as number).space_id !== t.space_id) bad('A coluna é de outro espaço.')
+    if (t.repeat && !t.due_date) bad('Para repetir, a tarefa precisa de prazo.')
   }
 
   /** Põe o item antes de `before` (ou no fim) dentro de `scope` e renumera. */
@@ -252,7 +349,10 @@ export function createApi(db: DatabaseSync) {
     if (table !== 'spaces') get('spaces', (row.space_id ?? bad('Falta o espaço.')) as number)
     const required = { spaces: ['name', 'color'], statuses: ['name', 'color'], tasks: ['status_id', 'title'], docs: ['title'], bookmarks: ['url', 'title'] }
     for (const col of required[table]) if (row[col] === undefined) bad(`Falta o campo ${col}.`)
-    if (table === 'tasks') checkTask(row)
+    if (table === 'tasks') {
+      checkTask(row)
+      if (row.blocked_by !== undefined) row.blocked_by = blockers({ space_id: row.space_id! }, row.blocked_by as string, undefined)
+    }
     if (SCOPE[table]) row.position = nextPosition(table, table === 'spaces' ? 1 : row[SCOPE[table]]!)
     const newId = insert(table, row)
     if (table === 'spaces') {
@@ -260,8 +360,8 @@ export function createApi(db: DatabaseSync) {
         insert('statuses', { space_id: newId, name, color: c, done, position }),
       )
     }
-    if (table === 'tasks') syncDone.run()
-    return present(table, get(table, newId))
+    const next = table === 'tasks' ? settle() : []
+    return withNext(show(table, get(table, newId)), next)
   }
 
   function update(table: Table, rowId: number, body: Body) {
@@ -283,7 +383,10 @@ export function createApi(db: DatabaseSync) {
       }
     }
     if (table === 'tasks') {
-      if (body.base && typeof body.base === 'object') mergeTask(current, row, body.base as Body)
+      const base = body.base && typeof body.base === 'object' ? (body.base as Body) : {}
+      mergeTask(current, row, base)
+      if (row.due_date === null && row.repeat === undefined) row.repeat = '' // sem prazo não há o que repetir
+      if (row.blocked_by !== undefined) row.blocked_by = blockers(current, row.blocked_by as string, base.blocked_by)
       checkTask({ ...current, ...row })
       if (row.status_id !== undefined && row.status_id !== current.status_id) {
         row.position = nextPosition('tasks', row.status_id)
@@ -294,8 +397,8 @@ export function createApi(db: DatabaseSync) {
       const sql = `UPDATE ${table} SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`
       db.prepare(sql).run(...Object.values(row), rowId)
     }
-    if (row.status_id !== undefined || row.done !== undefined) syncDone.run()
-    return present(table, get(table, rowId))
+    const next = row.status_id !== undefined || row.done !== undefined ? settle() : []
+    return withNext(show(table, get(table, rowId)), next)
   }
 
   function move(table: Table, rowId: number, body: Body) {
@@ -309,11 +412,14 @@ export function createApi(db: DatabaseSync) {
       db.prepare('UPDATE tasks SET status_id = ? WHERE id = ?').run(scope, rowId)
     }
     place(table, rowId, scope, before)
-    if (table === 'tasks') syncDone.run()
-    return present(table, get(table, rowId))
+    const next = table === 'tasks' ? settle() : []
+    return withNext(show(table, get(table, rowId)), next)
   }
 
-  /** Leva a tarefa para o fim de uma coluna de outro espaço: a pedida ou a primeira não concluída. */
+  /**
+   * Leva a tarefa para o fim de uma coluna de outro espaço: a pedida ou a primeira não concluída. As dependências são
+   * por espaço: ela deixa de ser bloqueada e de bloquear as que ficaram.
+   */
   function moveSpace(rowId: number, body: Body) {
     const current = get('tasks', rowId)
     const spaceId = id(body.space_id) as number
@@ -325,12 +431,20 @@ export function createApi(db: DatabaseSync) {
     } else if (spaceId !== current.space_id) {
       statusId = firstStatus(spaceId) ?? bad('O espaço de destino não tem colunas.')
     }
+    let next: Row[] = []
     if (statusId !== current.status_id) {
       db.prepare('UPDATE tasks SET space_id = ?, status_id = ?, position = ? WHERE id = ?')
         .run(spaceId, statusId, nextPosition('tasks', statusId), rowId)
-      syncDone.run()
+      if (spaceId !== current.space_id) {
+        db.prepare("UPDATE tasks SET blocked_by = '[]' WHERE id = ?").run(rowId)
+        db.prepare(`
+          UPDATE tasks SET blocked_by = (SELECT json_group_array(value) FROM json_each(tasks.blocked_by) WHERE value <> ?1)
+          WHERE space_id = ?2 AND EXISTS (SELECT 1 FROM json_each(tasks.blocked_by) WHERE value = ?1)`)
+          .run(rowId, current.space_id!)
+      }
+      next = settle()
     }
-    return present('tasks', get('tasks', rowId))
+    return withNext(showTask(get('tasks', rowId)), next)
   }
 
   /** Guarda no histórico o doc como está, antes de ser substituído, e mantém só as versões mais recentes dele. */
@@ -367,6 +481,7 @@ export function createApi(db: DatabaseSync) {
   function remove(table: Table, rowId: number, query: URLSearchParams) {
     const current = get(table, rowId)
     const kept: Trashed = { row: current }
+    let moved = false
     if (table === 'statuses') {
       const others = all('SELECT id FROM statuses WHERE space_id = ? AND id <> ?', current.space_id!, rowId)
       if (!others.length) bad('O quadro precisa de pelo menos uma coluna.')
@@ -377,7 +492,7 @@ export function createApi(db: DatabaseSync) {
         let position = nextPosition('tasks', target)
         const upd = db.prepare('UPDATE tasks SET status_id = ?, position = ? WHERE id = ?')
         for (const t of tasks) upd.run(target, position++, t.id!)
-        syncDone.run()
+        moved = true
       }
     }
     if (table === 'docs') kept.versions = takeVersions('doc_id = ?', rowId)
@@ -395,7 +510,8 @@ export function createApi(db: DatabaseSync) {
       payload: JSON.stringify(kept),
     })
     db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(rowId)
-    return { trash_id: trashId }
+    // Só depois de a coluna sair: a próxima de quem repete nasceria nela, se fosse a primeira não concluída, e sumiria junto.
+    return withNext({ trash_id: trashId }, moved ? settle() : [])
   }
 
   function trashList() {
@@ -449,7 +565,13 @@ export function createApi(db: DatabaseSync) {
       }
       const table = (Object.keys(KIND) as Table[]).find((t) => KIND[t] === kind)!
       newId = kind === 'doc' ? putBackDoc(row, kept.versions!) : putBack(table, row)
-      if (kind === 'task') syncDone.run()
+      if (kind === 'task') {
+        syncDone.run() // direto, sem `settle`: restaurar nunca cria a próxima de uma tarefa que repete
+        // Enquanto ela esteve na lixeira as outras puderam se ligar de um jeito que, com ela de volta, fecharia um círculo.
+        if (reaches(JSON.parse((row.blocked_by as string | undefined) ?? '[]'), newId, blockersIn(spaceId))) {
+          db.prepare("UPDATE tasks SET blocked_by = '[]' WHERE id = ?").run(newId)
+        }
+      }
     }
     db.prepare('DELETE FROM trash WHERE id = ?').run(trashId)
     return { kind, space_id: spaceId, id: newId }
@@ -487,11 +609,30 @@ export function createApi(db: DatabaseSync) {
       .map(({ body, ...hit }) => ({ ...hit, snippet: snippet(body as string, words) }) as SearchHit)
   }
 
+  function agenda(): Agenda {
+    const select = `
+      SELECT t.*, s.name AS space, st.name AS status_name, st.color AS status_color,
+        (SELECT id FROM statuses WHERE space_id = t.space_id AND done ORDER BY position, id LIMIT 1) AS done_status_id
+      FROM tasks t JOIN spaces s ON s.id = t.space_id JOIN statuses st ON st.id = t.status_id`
+    const item = ({ status_name, status_color, ...t }: Row) =>
+      ({ ...showTask(t), status: { name: status_name, color: status_color } }) as unknown as AgendaItem
+    const open = all(`${select} WHERE st.done = 0 AND t.due_date <= ?`, addDays(today, 7))
+      .map(item)
+      .sort((a, b) => a.due_date!.localeCompare(b.due_date!) || b.priority - a.priority || a.title.localeCompare(b.title, 'pt-BR'))
+    const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString()
+    return {
+      overdue: open.filter((t) => t.due_date! < today),
+      today: open.filter((t) => t.due_date === today),
+      week: open.filter((t) => t.due_date! > today),
+      done: all(`${select} WHERE t.done_at >= ? ORDER BY t.done_at DESC, t.id DESC LIMIT 50`, weekAgo).map(item),
+    }
+  }
+
   function spaceData(spaceId: number) {
     get('spaces', spaceId)
     return {
       statuses: all('SELECT * FROM statuses WHERE space_id = ? ORDER BY position, id', spaceId).map((r) => present('statuses', r)),
-      tasks: all('SELECT * FROM tasks WHERE space_id = ? ORDER BY position, id', spaceId).map((r) => present('tasks', r)),
+      tasks: all('SELECT * FROM tasks WHERE space_id = ? ORDER BY position, id', spaceId).map(showTask),
       docs: all('SELECT id, space_id, title, updated_at, rev FROM docs WHERE space_id = ? ORDER BY updated_at DESC, id DESC', spaceId),
       bookmarks: all('SELECT * FROM bookmarks WHERE space_id = ? ORDER BY id DESC', spaceId),
     }
@@ -504,6 +645,7 @@ export function createApi(db: DatabaseSync) {
     const is = (m: string, length: number) => method === m && parts.length === length
 
     if (table === 'search' && is('GET', 1)) return search(query.get('q') ?? '')
+    if (table === 'agenda' && is('GET', 1)) return agenda()
     if (table === 'trash') {
       if (is('GET', 1)) return trashList()
       if (is('DELETE', 1)) {
@@ -550,8 +692,12 @@ export function createApi(db: DatabaseSync) {
   const remember = db.prepare('INSERT INTO writes (key, response) VALUES (?, ?)')
   const forget = db.prepare('DELETE FROM writes WHERE id <= ?')
 
-  /** `path` já vem sem o prefixo /api/. `key` identifica a gravação: repetir com a mesma chave não grava de novo. */
-  return function handle(method: string, path: string, query: URLSearchParams, body: Body, key = ''): unknown {
+  /**
+   * `path` já vem sem o prefixo /api/. `key` identifica a gravação: repetir com a mesma chave não grava de novo.
+   * `deviceDate` é o cabeçalho X-Today como chegou (veja deviceToday).
+   */
+  return function handle(method: string, path: string, query: URLSearchParams, body: Body, key = '', deviceDate = ''): unknown {
+    today = deviceToday(deviceDate)
     if (method === 'GET') return route(method, path, query, body)
     if (key.length > 100) bad('Chave inválida.')
     return tx(db, () => {

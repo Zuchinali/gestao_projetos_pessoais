@@ -45,6 +45,11 @@ db.prepare('UPDATE trash SET deleted_at = ? WHERE id = ?').run(new Date(Date.now
 pedir('DELETE', `docs/${docs.find((d) => d.id !== doc.id)!.id}`)
 pedir('DELETE', `bookmarks/${bookmarks[0]!.id}`)
 pedir('DELETE', `spaces/${espacos.at(-1)!.id}`)
+// Planejar no tempo: a tarefa semeada que começa antes de a bloqueadora terminar passa também a repetir. O painel dela
+// mostra o "Repetir" preenchido, "Bloqueada por" com o aviso de conflito e "Bloqueia"; o cartão, o selo e o ícone.
+const porId = new Map(tasks.map((t) => [t.id, t]))
+const bloqueada = tasks.find((t) => t.start_date && t.blocked_by.some((id) => (porId.get(id)?.due_date ?? '') > t.start_date!))!
+pedir('PATCH', `tasks/${bloqueada.id}`, { repeat: 'week' })
 
 const browser =
   (await chromium.launch({ channel: 'msedge' }).catch(() => null)) ??
@@ -76,6 +81,12 @@ try {
       await page.getByLabel('Senha').fill(senha)
       await page.getByLabel('Senha').press('Enter')
       await page.locator('[aria-roledescription="cartão"]').first().waitFor()
+      // O lembrete do dia sai na primeira leitura da agenda. Fotografado, é dispensado, para não sair nas outras capturas.
+      const lembrete = page.locator('.toast', { has: page.getByRole('button', { name: 'Ver' }) })
+      await lembrete.waitFor()
+      await foto('lembrete')
+      await lembrete.getByRole('button', { name: 'Dispensar' }).click()
+      await lembrete.waitFor({ state: 'detached' })
       await foto('quadro')
 
       // As duas janelas abrem pelo atalho, que vale em qualquer largura (o botão "Atalhos" fica na gaveta no celular).
@@ -114,9 +125,31 @@ try {
       await painel.getByRole('button', { name: 'Fechar' }).click()
       await painel.waitFor({ state: 'detached' })
 
+      // Painel da tarefa bloqueada: o campo "Repetir"; depois a seção de dependências, e a busca do campo dela aberta.
+      await page.goto(`${base}/#/e/${espaco.id}/quadro/${bloqueada.id}`)
+      const dependente = page.getByRole('dialog', { name: bloqueada.title })
+      await dependente.getByLabel('Repetir', { exact: true }).waitFor()
+      await foto('painel-repetir')
+      const campo = dependente.getByRole('combobox', { name: 'Adicionar tarefa que bloqueia esta' })
+      await campo.scrollIntoViewIfNeeded()
+      await foto('painel-dependencias')
+      await campo.fill('reuniao')
+      await dependente.getByRole('listbox').getByRole('option').first().waitFor()
+      await foto('painel-dependencias-busca')
+      await dependente.getByRole('button', { name: 'Fechar' }).click()
+      await dependente.waitFor({ state: 'detached' })
+      // De volta ao quadro: o cartão com o selo "bloqueada" e o ícone de repetição.
+      await page.locator('.bd-card', { hasText: bloqueada.title }).scrollIntoViewIfNeeded()
+      await foto('quadro-bloqueada')
+
       await aba('Gantt')
       await page.getByRole('list', { name: 'Tarefas com data' }).waitFor()
       await foto('gantt')
+      // As linhas de dependência e a tarefa em conflito de datas.
+      await page.locator('svg.gantt-links path.clash').waitFor({ state: 'attached' })
+      // Só para baixo: a linha tem a largura do gráfico inteiro, e a rolagem de lado continua em "hoje".
+      await page.locator('li.gantt-row', { hasText: bloqueada.title }).evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }))
+      await foto('gantt-dependencias')
 
       await aba('Docs')
       const docs = page.getByRole('navigation', { name: 'Docs' }).getByRole('link')
@@ -149,7 +182,20 @@ try {
         await foto('gaveta')
       }
 
-      // Lixeira com itens. Trocar de rota fecha a gaveta do celular.
+      // Hoje: o começo da tela e, numa janela alta o bastante para não rolar, as quatro seções de uma vez.
+      // Trocar de rota fecha a gaveta do celular.
+      await page.goto(`${base}/#/hoje`)
+      await page.locator('.main:not([inert]) .today-row').first().waitFor()
+      await foto('hoje')
+      const inteira = await page.evaluate(() => {
+        const view = document.querySelector('.view')!
+        return Math.ceil(view.getBoundingClientRect().top + view.scrollHeight)
+      })
+      await page.setViewportSize({ width: largura, height: inteira })
+      await foto('hoje-inteira')
+      await page.setViewportSize({ width: largura, height: altura })
+
+      // Lixeira com itens.
       await page.goto(`${base}/#/lixeira`)
       await page.locator('.main:not([inert]) .trash-row').first().waitFor()
       await foto('lixeira')

@@ -219,3 +219,38 @@ test('banco em memória abre na versão atual', () => {
   assert.equal(pragma(db, 'foreign_keys'), 1)
   db.close()
 })
+
+test('migração da repetição e das dependências sobre banco v4 com dados: nada muda e as colunas novas nascem vazias', (t) => {
+  const { abrir, cru, copias } = temp(t)
+  const v4 = abrir(MIGRATIONS.slice(0, 4))
+  semear(v4)
+  v4.exec(`
+    INSERT INTO statuses (space_id, name, color, done) VALUES (1, 'Concluído', '#888888', 1);
+    INSERT INTO tasks (space_id, status_id, title, description, priority, start_date, due_date, tags, subtasks, position, done_at)
+      VALUES (1, 2, 'Pagar a conta', 'até sexta', 3, '2025-03-01', '2025-03-04', '["casa"]', '[{"id":"a","title":"boleto","done":true}]', 7, '2025-03-04T05:06:07.000Z');
+    INSERT INTO trash (kind, space_id, title, payload) VALUES ('task', 1, 'Na lixeira', '{"row":{"id":99,"space_id":1,"status_id":1,"title":"Na lixeira"}}');
+    INSERT INTO doc_versions (doc_id, title, content, saved_at) VALUES (1, 'Notas', 'antes', '2026-01-01T00:00:00.000Z');
+    INSERT INTO writes (key, response) VALUES ('k', 'null');
+  `)
+  const tudo = (db: DatabaseSync) =>
+    [...TABELAS, 'trash', 'doc_versions', 'writes'].map((tabela) => db.prepare(`SELECT * FROM ${tabela} ORDER BY id`).all().map((r) => ({ ...r })))
+  const antes = tudo(v4)
+  v4.close()
+
+  const db = abrir(MIGRATIONS.slice(0, 5))
+  assert.equal(pragma(db, 'user_version'), 5)
+  const depois = tudo(db)
+  const tarefas = depois[TABELAS.indexOf('tasks')]!
+  assert.equal(tarefas.length, 2)
+  for (const tarefa of tarefas) {
+    assert.deepEqual([tarefa.repeat, tarefa.blocked_by], ['', '[]'])
+    delete tarefa.repeat
+    delete tarefa.blocked_by
+  }
+  assert.deepEqual(depois, antes, 'fora as duas colunas novas, tudo como estava')
+  db.exec(`UPDATE tasks SET repeat = 'week', blocked_by = '[1]' WHERE id = 2`)
+  assert.throws(() => db.exec('UPDATE tasks SET repeat = NULL'), /NOT NULL/)
+  assert.throws(() => db.exec('UPDATE tasks SET blocked_by = NULL'), /NOT NULL/)
+  assert.deepEqual(copias().map(versao), [5])
+  assert.deepEqual(tudo(cru(copias()[0])).slice(0, -1), antes.slice(0, -1), 'a cópia de antes tem os mesmos dados')
+})

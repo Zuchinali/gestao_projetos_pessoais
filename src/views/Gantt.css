@@ -40,6 +40,15 @@
 .gantt-grid b { position: absolute; inset: 0 auto 0 calc(var(--today) - 1px); width: 2px; background: var(--accent); opacity: 0.7; }
 
 .gantt-rows { margin: 0; padding: 0; list-style: none; }
+/* As linhas de dependência (Links): um desenho só, da largura da grade. Vem antes das linhas no HTML e não tem
+   z-index: fica por cima da grade e por baixo das barras, e o título ao lado da barra é escrito por cima dele. */
+.gantt-dated { position: relative; }
+.gantt-links { position: absolute; inset: 0 auto 0 var(--names); width: var(--lane); height: 100%; pointer-events: none; }
+.gantt-links path { fill: none; stroke: var(--line-strong); }
+/* Conflito de datas: a palavra "conflito" está na coluna de nomes, na linha da tarefa bloqueada. */
+.gantt-links .clash { stroke: var(--danger); }
+/* Barra sendo movida (mouse, dedo ou teclado): as datas novas ainda não chegaram ao desenho, que some até gravar. */
+.gantt-dated:has(.gantt-row.active) > .gantt-links { visibility: hidden; }
 .gantt-row { position: relative; display: flex; height: var(--row); border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
 /* O rótulo do arraste passa por cima das linhas seguintes. */
 .gantt-row.active { z-index: 1; }
@@ -60,7 +69,12 @@
 .gantt-open.done > span:nth-child(2) { text-decoration: line-through; }
 /* Apertado (toque e clique). Depois de .done, para valer sobre ela. */
 .gantt-open:active, .gantt-toggle:active { color: var(--accent); transition-duration: 0s; }
+/* "atrasada" e "conflito": o ícone do aviso e a palavra dele, na cor de perigo. */
 .gantt-late { display: flex; align-items: center; gap: 4px; margin-left: auto; color: var(--danger); font: 400 12px/1 var(--font-mono); }
+.gantt-late + .gantt-late { margin-left: 0; }
+/* As duas juntas não deixam lugar para o título: "atrasada" fica só no ícone (com title, e a palavra para o leitor de
+   tela), como na tela estreita; a barra dela já tem a marca de atraso. */
+.gantt-late:has(+ .gantt-late) > span { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* Tarefa ainda não gravada: nome e barra esmaecidos (o estilo de todo botão desligado) e a palavra ao lado, legível. */
 .gantt-sending { flex: none; align-self: center; padding-right: 12px; color: var(--ink-dim); font: 400 12px/1 var(--font-mono); }
 
