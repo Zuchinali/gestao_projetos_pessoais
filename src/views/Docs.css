@@ -15,6 +15,7 @@
 .docs-item:active { background: var(--pressed); color: var(--accent); }
 .docs-item:focus-visible { outline-offset: -2px; }
 .docs-item-title { overflow: hidden; font-family: var(--font-mono); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse) { .docs-item-title { white-space: normal; overflow-wrap: anywhere; } }
 .docs-item-when { color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
 
 /* Só aparece se demorar: trocar de doc não pode piscar. */
@@ -37,14 +38,19 @@
 /* Título, texto e visualização dividem a mesma coluna de leitura; a barra de rolagem fica na borda da tela. */
 .docs-title, .docs-text, .docs-preview { padding-inline: max(20px, calc(50% - var(--measure) / 2)); font-size: 15px; }
 .docs-title { padding-block: 20px 8px; }
-.docs-title input { width: 100%; padding: 2px 0; border: 0; background: none; font: 700 26px/1.25 var(--font-mono); letter-spacing: -0.02em; text-overflow: ellipsis; }
-.docs-title input::placeholder, .docs-text::placeholder { color: var(--ink-dim); opacity: 1; }
-.docs-title input:focus-visible { outline: 0; box-shadow: 0 2px 0 var(--accent); }
+/* O campo é o GrowText do painel da tarefa (.tp-grow em TaskPanel.css), sem a borda e o respiro de lá.
+   Até três linhas; daí em diante rola, para um título enorme não tomar o lugar do texto. */
+.docs-title .tp-grow { max-height: calc(3lh + 6px); padding-bottom: 2px; overflow-y: auto; font: 700 26px/1.25 var(--font-mono); letter-spacing: -0.02em; }
+.docs-title .tp-grow > textarea, .docs-title .tp-grow::after { padding: 2px 0; border: 0; border-radius: 0; }
+.docs-text::placeholder { color: var(--ink-dim); opacity: 1; }
+.docs-title textarea:focus-visible { outline: 0; box-shadow: 0 2px 0 var(--accent); }
 /* Título vazio: o traço muda de cor junto com a frase que aparece embaixo. */
-.docs-title input[aria-invalid='true'] { box-shadow: 0 2px 0 var(--danger); }
+.docs-title textarea[aria-invalid='true'] { box-shadow: 0 2px 0 var(--danger); }
 .docs-title .form-error { font-size: 13px; }
 
 .docs-panes { display: flex; flex: 1; min-height: 0; }
+/* Celular deitado com o teclado aberto: o texto fica com algumas linhas, e a tela rola até ele. */
+@media (max-height: 480px) { .docs-panes { min-height: 140px; } }
 .docs-panes > * { flex: 1 1 0; min-width: 0; padding-block: 8px calc(48px + env(safe-area-inset-bottom)); overflow-y: auto; }
 .docs-panes > [hidden] { display: none; }
 .docs-text { margin: 0; border: 0; border-radius: 0; background: none; font-family: var(--font-mono); line-height: 1.7; resize: none; tab-size: 4; }
@@ -59,11 +65,14 @@
 /* iOS dá zoom ao focar campos com letra menor que 16px. */
 @media (pointer: coarse) { .docs-title, .docs-text, .docs-preview { font-size: 16px; } }
 @media (max-width: 760px) {
-  .docs-bar { padding-inline: 8px; }
-  /* Nove botões de 40 px numa linha só a partir de 368 px de tela; mais estreita que isso, a barra quebra em duas. */
-  .docs-tools { gap: 0; padding-inline: 4px; }
+  /* Uma linha só também em 360 px: os botões de modo ficam sem o ícone. */
+  .docs-bar { gap: 4px; padding-inline: 8px; }
+  .docs-bar .segments svg { display: none; }
+  /* Os nove botões dividem a largura: numa linha só, com a altura de toque inteira e perto de 38 px de largura em 360 px. */
+  .docs-tools { flex-wrap: nowrap; gap: 0; padding-inline: 4px; }
+  .docs-tools > .icon-btn { flex: 1 1 0; min-width: 0; }
   .docs-title { padding-top: 14px; }
-  .docs-title input { font-size: 22px; }
+  .docs-title .tp-grow { font-size: 22px; }
   .docs-title, .docs-text, .docs-preview { padding-inline: 16px; }
 }
 

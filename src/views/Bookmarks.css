@@ -11,6 +11,8 @@
 img.marks-icon { padding: 5px; background: light-dark(var(--bg-inset), var(--ink)); }
 .marks-info { display: grid; flex: 1; min-width: 0; }
 .marks-title { overflow: hidden; color: var(--ink); font: 700 14px/1.4 var(--font-mono); letter-spacing: -0.02em; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; transition: color var(--ease); }
+/* No celular o título cortado não deixa distinguir os links: lá ele quebra em linhas. */
+@media (max-width: 760px) { .marks-title { white-space: normal; overflow-wrap: anywhere; } }
 /* O cartão inteiro abre o link; o menu fica por cima. */
 .marks-title::after { content: ''; position: absolute; inset: 0; border-radius: var(--radius); }
 /* Só onde há mouse: no toque o cartão ficaria levantado depois de soltar o dedo. O apertado (:active) está em styles.css. */

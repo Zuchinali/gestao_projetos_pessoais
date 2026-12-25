@@ -1,7 +1,7 @@
 import {
   ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, CalendarCheck, ChartNoAxesGantt, CircleAlert, CircleDollarSign, CloudAlert, Download,
   Dumbbell, FileText, FolderPlus, Gamepad2, Heart, House, Keyboard, LibraryBig, Lightbulb, ListFilter, LogOut, MenuIcon,
-  MoreHorizontal, Palette, Pencil, Plane, Plus, Rocket, RotateCw, Search, ShoppingCart, Sprout, SquareKanban, Tag, Target, Trash2,
+  MoreHorizontal, Palette, Pencil, Plane, Plus, Rocket, RotateCw, Search, Share, ShoppingCart, Smartphone, Sprout, SquareKanban, Tag, Target, Trash2,
   Wrench, type LucideIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react'
@@ -9,7 +9,7 @@ import type { Space, SpaceData } from '../shared/types.ts'
 import { getNet, leaveLater, login, logout, read, useNet } from './api.ts'
 import { today } from './dates.ts'
 import { filterTasks, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
-import { watchVersion } from './pwa.ts'
+import { installApp, useInstall, watchVersion } from './pwa.ts'
 import { useAgendaCount } from './reminders.ts'
 import { closeItem, go, href, TABS, useRoute, type Page, type Route, type Tab } from './router.ts'
 import { useAgenda, useSpaces, useSpaceStore, useTrash, type SpaceStore, type TaskViewProps } from './store.ts'
@@ -243,6 +243,8 @@ function Shell() {
     return () => removeEventListener('keydown', onKey)
   }, [spaceId, route.tab])
   useEffect(() => setDrawer(false), [route.spaceId, route.tab, route.page])
+  const install = useInstall()
+  const [installHelp, setInstallHelp] = useState(false)
   const nav = useRef<HTMLElement>(null)
   const view = useRef<HTMLElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -406,7 +408,12 @@ function Shell() {
         </ul>
         <div className="sidebar-foot">
           <a className="btn btn-ghost" {...pageLink('lixeira')}><Trash2 size={16} /> Lixeira</a>
-          <button type="button" className="btn btn-ghost" title="Atalhos de teclado (?)" onClick={() => setHelp(true)}><Keyboard size={16} /> Atalhos</button>
+          {install && (
+            <button type="button" className="btn btn-ghost" onClick={() => (install === 'ios' ? setInstallHelp(true) : installApp())}>
+              <Smartphone size={16} /> Instalar app
+            </button>
+          )}
+          <button type="button" className="btn btn-ghost keys-link" title="Atalhos de teclado (?)" onClick={() => setHelp(true)}><Keyboard size={16} /> Atalhos</button>
           <a className="btn btn-ghost" href="/api/backup" download={`projetos-${today()}.db`}><Download size={16} /> Baixar backup</a>
           <button type="button" className="btn btn-ghost" onClick={() => void signOut()}><LogOut size={16} /> Sair</button>
         </div>
@@ -476,9 +483,24 @@ function Shell() {
 
       {editing && <SpaceDialog space={editing === 'new' ? null : editing} count={spaces?.length ?? 0} onClose={() => setEditing(null)} onSave={save} />}
       {help && <Shortcuts onClose={() => setHelp(false)} />}
+      {installHelp && <InstallHelp onClose={() => setInstallHelp(false)} />}
       {searching && <SearchPalette commands={commands()} onClose={() => setSearching(false)} />}
       <TaskActionsHost spaces={spaces ?? []} />
     </div>
+  )
+}
+
+/** No iPhone e no iPad o site não pode abrir a instalação: a janela diz o caminho. */
+function InstallHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <Dialog title="Instalar app" onClose={onClose}>
+      <p>Na tela inicial, o Projetos abre em tela cheia, como os outros apps, e funciona sem conexão.</p>
+      <ol className="steps">
+        <li>Toque em <strong>Compartilhar</strong> <Share size={16} aria-hidden /> no navegador. Se não aparecer, toque antes em <strong>⋯</strong>.</li>
+        <li>Role a lista e escolha <strong>Adicionar à Tela de Início</strong>.</li>
+        <li>Toque em <strong>Adicionar</strong> e abra pelo ícone novo. A senha pode ser pedida de novo.</li>
+      </ol>
+    </Dialog>
   )
 }
 

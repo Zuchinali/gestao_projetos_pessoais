@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react'
+
 // O app instalado: registro do service worker (public/sw.js, que guarda só a casca), aviso de versão nova e
 // notificação. Onde não há service worker (http por IP de casa, modo privado), tudo o mais continua funcionando.
 
@@ -20,6 +22,43 @@ export function registerSW() {
       // Navegador recusou (certificado, armazenamento bloqueado): o app segue, só não abre sem conexão.
     })
   })
+}
+
+// O convite de instalação do Chrome, Edge e Samsung: só chega se dá para instalar e ainda não está instalado, e cada um
+// só pode ser usado uma vez. O TypeScript não conhece o evento.
+type InstallEvent = Event & { prompt: () => Promise<unknown> }
+let invite: InstallEvent | null = null
+const waiting = new Set<() => void>()
+const setInvite = (e: InstallEvent | null) => {
+  invite = e
+  waiting.forEach((fn) => fn())
+}
+// No carregar do módulo, e não num efeito: o evento pode chegar antes do primeiro desenho.
+globalThis.addEventListener?.('beforeinstallprompt', (e) => {
+  e.preventDefault() // a oferta é o nosso botão, não a faixa do navegador
+  setInvite(e as InstallEvent)
+})
+globalThis.addEventListener?.('appinstalled', () => setInvite(null))
+
+/**
+ * Como instalar o app daqui: 'prompt' = o navegador abre a pergunta dele (installApp); 'ios' = iPhone e iPad, onde só a
+ * pessoa instala, pelo Compartilhar; null = já está instalado ou este navegador não instala. `navigator.standalone` é
+ * da Apple, e é false fora do app instalado; sem toque é o Mac, onde o caminho é outro; e
+ * sem https (rede de casa) o app instalado não abriria sem conexão.
+ */
+export const useInstall = (): 'prompt' | 'ios' | null =>
+  useSyncExternalStore(
+    (fn) => {
+      waiting.add(fn)
+      return () => waiting.delete(fn)
+    },
+    () => (invite ? 'prompt' : isSecureContext && (navigator as { standalone?: boolean }).standalone === false && navigator.maxTouchPoints > 0 ? 'ios' : null),
+  )
+
+/** Abre a pergunta do navegador. Recusada, o botão some até o navegador mandar outro convite. */
+export function installApp() {
+  void invite?.prompt()
+  setInvite(null)
 }
 
 /**

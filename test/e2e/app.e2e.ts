@@ -1986,3 +1986,147 @@ test('link de um espaço criado por fora, com o app já aberto: a tela pergunta 
     await here.drop()
   }
 })
+
+// O app no celular (toque, telas estreitas e deitado) e a oferta de instalar.
+const PHONE = { hasTouch: true, isMobile: true }
+const TITLE = 'Conferir o orçamento da reforma da cozinha com o pedreiro'
+
+test('celular em pé e deitado: nenhuma tela rola de lado, os botões têm 44 px de altura e o título do doc aparece inteiro', opts, async () => {
+  const s = await scratch('Celular')
+  try {
+    await s.add(TITLE, { due_date: today(), tags: ['obra'] })
+    const doc = await elsewhere('POST', 'docs', { space_id: s.id, title: TITLE, content: 'Texto' })
+    await elsewhere('POST', 'bookmarks', { space_id: s.id, title: TITLE, url: 'https://exemplo.example' })
+    await Promise.all([[360, 740], [430, 932], [844, 390], [915, 412]].map(async ([width, height]) => {
+      const p = await sameSession({ ...PHONE, viewport: { width: width!, height: height! } })
+      const check = async (where: string) => assert.deepEqual(await p.evaluate(() => {
+        const root = document.querySelector('dialog[open]') ?? document.body
+        const wrong = [document.scrollingElement!, ...document.querySelectorAll('.view, dialog[open], .sidebar')]
+          .filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => `rola de lado: ${e.className}`)
+        for (const e of root.querySelectorAll<HTMLElement>('.btn, .icon-btn, .tab, .input, .segments button')) {
+          const { height, right } = e.getBoundingClientRect()
+          if (!e.checkVisibility({ visibilityProperty: true }) || e.closest('[inert]') || height === 0) continue
+          if (height < 43.5) wrong.push(`baixo (${height}): ${e.ariaLabel ?? e.innerText}`)
+          if (right > innerWidth + 1 && !e.closest('.bd, .gantt')) wrong.push(`fora da tela: ${e.ariaLabel ?? e.innerText}`)
+        }
+        return wrong
+      }), [], `${where} em ${width}x${height}`)
+
+      for (const [view, ready] of [
+        ['quadro', '.bd-card'], ['gantt', '.gantt-bar'], ['docs', '.docs-item'], ['bookmarks', '.marks-card'], [`docs/${doc.id}`, '.docs-title'],
+      ] as const) {
+        await p.goto(s.url(view))
+        await p.locator(ready).first().waitFor()
+        await check(view)
+      }
+      const title = p.getByLabel('Título do doc')
+      assert.ok(await title.evaluate(({ parentElement: e }) => e!.scrollHeight <= e!.clientHeight + 1 && e!.scrollWidth <= e!.clientWidth + 1), 'título do doc cortado')
+      await title.fill('Um título muito comprido '.repeat(12))
+      assert.ok((await p.locator('.docs-title').boundingBox())!.height < 150, 'o título enorme tomou o lugar do texto')
+      await title.fill(TITLE)
+      await p.setViewportSize({ width: width!, height: 180 })
+      const text = (await p.getByLabel('Texto do doc em Markdown').or(p.getByRole('region', { name: 'Visualização' })).first().boundingBox())!
+      assert.ok(text.height >= 139, `sobraram ${text.height} px para o texto com o teclado aberto`)
+      await p.setViewportSize({ width: width!, height: height! })
+
+      await p.goto(s.url('quadro'))
+      // Deitado, a gaveta (até 760 px) e a barra lateral rolam até o fim, com a lista de espaços inteira.
+      await p.setViewportSize({ width: width! > 760 ? width! : 740, height: 320 })
+      const toggle = p.locator('button[aria-label="Espaços"]')
+      if (await toggle.isVisible()) await toggle.tap()
+      const side = p.getByRole('navigation', { name: 'Espaços' })
+      await until('a lista de espaços sem corte', () => side.locator('.spaces').evaluate((e) => e.scrollHeight <= e.clientHeight + 1))
+      const leave = side.getByRole('button', { name: 'Sair' })
+      await leave.scrollIntoViewIfNeeded()
+      await until('"Sair" ao alcance', async () => { const b = (await leave.boundingBox())!; return b.y >= 0 && b.y + b.height <= 321 })
+      await p.keyboard.press('Escape')
+      await p.setViewportSize({ width: width!, height: height! })
+      await p.locator('.main:not([inert])').waitFor()
+      await p.getByRole('button', { name: 'Nova tarefa', exact: true }).tap()
+      const create = p.getByRole('dialog', { name: 'Nova tarefa' })
+      await create.waitFor()
+      await check('nova tarefa')
+      // Com o teclado aberto sobra perto de metade da tela: o botão de criar continua à vista.
+      await p.setViewportSize({ width: width!, height: 300 })
+      const box = (await create.getByRole('button', { name: 'Criar tarefa' }).boundingBox())!
+      assert.ok(box.y + box.height <= 300, `"Criar tarefa" fora da tela em ${width}x300`)
+      await p.context().close()
+    }))
+  } finally {
+    await s.drop()
+  }
+})
+
+test('no toque, segurar o cartão o arrasta, e deslizar sobre os cartões só rola a coluna', opts, async () => {
+  const s = await scratch('Dedo')
+  const p = await sameSession({ ...PHONE, viewport: { width: 390, height: 600 } })
+  try {
+    for (let i = 1; i <= 12; i++) await s.add(`Tarefa ${i}`)
+    await p.goto(s.url('quadro'))
+    const cards = p.locator('.bd-list .bd-card .bd-title') // sem a cópia que segue o dedo
+    await cards.nth(11).waitFor()
+    const before = await cards.allInnerTexts()
+    const cdp = await p.context().newCDPSession(p)
+    const touch = (type: string, x: number, y: number) =>
+      cdp.send('Input.dispatchTouchEvent', { type: type as 'touchStart', touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })
+    const middle = async (n: number) => {
+      const b = (await p.locator('.bd-card').nth(n).boundingBox())!
+      return [b.x + b.width / 3, b.y + b.height / 2] as const
+    }
+    const slide = async (x: number, from: number, to: number) => {
+      for (let i = 1; i <= 10; i++) {
+        await touch('touchMove', x, from + ((to - from) * i) / 10)
+        await sleep(16)
+      }
+    }
+    const list = p.locator('.bd-list').first()
+
+    // Primeiro o arraste: depois de deslizar, a coluna ainda anda um pouco sozinha.
+    const [x0, y0] = await middle(0)
+    const [, y2] = await middle(2)
+    await touch('touchStart', x0, y0)
+    await sleep(350)
+    await slide(x0, y0, y2 + 10)
+    await touch('touchEnd', x0, y2)
+    await until('o cartão mudar de lugar', async () => (await cards.allInnerTexts()).indexOf(before[0]!) > 0)
+
+    const moved = await cards.allInnerTexts()
+    const [x, y] = await middle(4)
+    await touch('touchStart', x, y)
+    await slide(x, y, y - 150)
+    await touch('touchEnd', x, y)
+    await until('a coluna rolar', () => list.evaluate((e) => e.scrollTop > 50))
+    assert.deepEqual(await cards.allInnerTexts(), moved)
+  } finally {
+    await p.context().close()
+    await s.drop()
+  }
+})
+
+test('"Instalar app": no Android abre a pergunta do navegador e some; no iPhone explica o caminho; instalado, não aparece', opts, async () => {
+  const open = async (standalone?: boolean) => {
+    const p = await sameSession({ ...PHONE, viewport: { width: 390, height: 844 } })
+    if (standalone !== undefined) await p.addInitScript((value) => Object.defineProperty(navigator, 'standalone', { value }), standalone)
+    await p.goto(base)
+    await p.locator('button[aria-label="Espaços"]').tap()
+    await p.getByRole('button', { name: 'Sair' }).waitFor()
+    return { p, button: p.getByRole('button', { name: 'Instalar app' }) }
+  }
+
+  const android = await open()
+  assert.equal(await android.button.count(), 0, 'sem convite do navegador não há o que oferecer')
+  await android.p.evaluate(() => dispatchEvent(Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+    prompt: async () => { document.documentElement.dataset.perguntou = 'sim' },
+  })))
+  await android.button.tap()
+  await android.button.waitFor({ state: 'detached' })
+  assert.equal(await android.p.evaluate(() => document.documentElement.dataset.perguntou), 'sim')
+
+  const iphone = await open(false)
+  await iphone.button.tap()
+  await iphone.p.getByRole('dialog', { name: 'Instalar app' }).getByText('Adicionar à Tela de Início').waitFor()
+
+  const installed = await open(true)
+  assert.equal(await installed.button.count(), 0)
+  for (const { p } of [android, iphone, installed]) await p.context().close()
+})

@@ -19,6 +19,7 @@ import { go, href } from '../router.ts'
 import { copyTitle, type SpaceStore } from '../store.ts'
 import { confirmDialog, copyText, EmptyState, IconButton, Menu, recall, remember, toast } from '../ui.tsx'
 import { DocHistory } from './DocHistory.tsx'
+import { GrowText, oneLine } from './TaskPanel.tsx'
 import './Docs.css'
 
 const MAX_CONTENT = 2_000_000
@@ -56,7 +57,9 @@ function formatWhen(iso: string): string {
 
 export function Docs({ store, docId }: { store: SpaceStore; docId: number | null }) {
   const { spaceId, createDoc, data: { docs } } = store
-  const wide = useMedia('(min-width: 761px)')
+  // Celular deitado: uma coisa por vez, como em pé. Pelo tamanho do aparelho (device-*), e não o da janela: no tablet, o
+  // teclado aberto encolhe a janela, e a lista sumiria com o campo em uso. O iPhone não troca as medidas ao deitar: daí as duas.
+  const wide = useMedia('(min-width: 761px) and (min-device-width: 481px) and (min-device-height: 481px)')
   const [busy, setBusy] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   // Por título: ordenada por alteração, a lista pularia a cada gravação automática.
@@ -442,7 +445,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
     setSavedMode(next)
   }
 
-  const titleInput = useRef<HTMLInputElement>(null)
+  const titleInput = useRef<HTMLTextAreaElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   // Arquivo colado, solto ou escolhido no botão "Imagem" fica guardado neste doc e entra no texto (md-area.ts).
   const owner: FileOwner = { kind: 'doc', id }
@@ -546,9 +549,10 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
       )}
 
       <div className="docs-title">
-        <input
-          ref={titleInput} value={title.text} onChange={(e) => title.setText(e.target.value)} onBlur={title.flush}
-          aria-label="Título do doc" placeholder="Sem título" maxLength={300} autoComplete="off"
+        {/* Cresce com o texto: no celular, um título comum não cabe em uma linha. */}
+        <GrowText
+          ref={titleInput} label="Título do doc" value={title.text} onChange={(e) => title.setText(oneLine(e.target.value))} onBlur={title.flush}
+          placeholder="Sem título" maxLength={300} autoComplete="off" enterKeyHint="next"
           aria-invalid={untitled} aria-describedby={untitled ? 'docs-title-note' : undefined}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' || e.nativeEvent.isComposing) return

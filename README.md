@@ -14,7 +14,7 @@ O que dá para fazer:
 - **Anexos**: arquivos e imagens nas tarefas e nos docs.
 - **Busca em tudo** com Ctrl+K.
 - **Lixeira de 30 dias**, com "Desfazer" na hora de excluir.
-- **Instalar como app** e abrir sem conexão.
+- **Instalar como app** e abrir sem conexão. No celular, o botão "Instalar app" fica no menu de espaços; no iPhone ele mostra o caminho.
 - **Temas claro e escuro**.
 
 ## Começar
@@ -504,7 +504,7 @@ Conferir tudo de uma vez (tipos, os 257 testes de unidade e a compilação):
 npm run check
 ```
 
-Testes de tela (66 cenários, perto de um minuto; usam o Edge ou o Chrome já instalado):
+Testes de tela (69 cenários, perto de um minuto; usam o Edge ou o Chrome já instalado):
 
 ```
 npm run test:e2e

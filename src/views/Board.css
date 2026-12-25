@@ -6,6 +6,8 @@
 .bd-col-head h2:has(.tp-inline) { flex: 1; }
 .bd-col-head h2 button { display: block; max-width: 100%; padding: 0; border: 0; border-radius: var(--radius); background: none; cursor: inherit; }
 .bd-col-head h2 .tp-inline { min-height: var(--tap); font-size: 13px; font-weight: 600; line-height: 1.3; }
+/* No dedo, o nome da coluna (toque para renomear) tem a altura da linha. */
+@media (pointer: coarse) { .bd-col-head h2 button { min-height: var(--tap); } }
 .bd-count { color: var(--ink-dim); font: 400 12px/20px var(--font-mono); }
 .bd-actions { display: flex; margin-left: auto; cursor: default; }
 .bd-colors { padding: 6px 8px 10px; }

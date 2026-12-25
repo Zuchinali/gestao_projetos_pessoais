@@ -81,7 +81,7 @@ export function NewTask({ store, spaces, onClose }: { store: SpaceStore; spaces:
             </div>
           </div>
         </div>
-        <p className="field-hint">Enter cria e deixa a janela aberta para a próxima. Esc fecha.</p>
+        <p className="field-hint keys-hint">Enter cria e deixa a janela aberta para a próxima. Esc fecha.</p>
         <footer className="dialog-foot">
           <button type="button" className="btn" onClick={onClose}>Fechar</button>
           <button className="btn btn-primary" disabled={!title.trim() || !status}>Criar tarefa</button>

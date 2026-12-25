@@ -19,7 +19,7 @@ import { announce, colorVar, Dialog, IconButton, Menu, PRIORITIES, REPEATS, Save
 import { taskActions } from './task-actions.tsx'
 import './TaskPanel.css'
 
-const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ')
+export const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ')
 /** Trocar de janela também dispara blur, mas o campo continua sendo o ativo: não é "sair do campo". */
 export const leftWindow = (e: FocusEvent) => document.activeElement === e.target
 /** Enter que só confirma um acento ou uma sugestão do teclado não conta. */
