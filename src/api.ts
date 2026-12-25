@@ -126,6 +126,8 @@ async function send<T>(method: string, path: string, body?: unknown, key?: strin
 }
 
 export const read = <T>(path: string) => send<T>('GET', path)
+/** Um pedido fora da fila e sem insistir (ajustes, backups): precisa de conexão, e a falha chega na hora a quem chamou. */
+export const direct = <T>(method: string, path: string, body?: unknown) => send<T>(method, path, body, undefined, false)
 /**
  * Envia os bytes de um arquivo (anexo). Fora da fila e sem insistir: anexo precisa de conexão, e a falha de rede chega
  * na hora a quem chamou (um erro que não é ApiError). Sessão vencida abre a tela de senha, e o envio segue depois dela.
@@ -448,9 +450,9 @@ export async function login(password: string): Promise<string | null> {
  * parada na fila, ou o servidor não respondeu em 8 s): aí quem chamou pergunta e, se a pessoa quiser, chama leaveLater().
  * Vencido o prazo, a tentativa não fica viva por trás da pergunta: se o pedido ainda não saiu, não sai mais ("Cancelar"
  * é continuar com a sessão); se já estava a caminho e o servidor encerrou a sessão, a saída termina ali mesmo, em vez
- * de deixar a tela aberta com a sessão morta.
+ * de deixar a tela aberta com a sessão morta. `last`: o que fazer depois de sair e antes de recarregar (até 2 s).
  */
-export function logout(): Promise<boolean> {
+export function logout(last: () => Promise<unknown> = async () => {}): Promise<boolean> {
   let gaveUp = false
   const attempt = async () => {
     await until(() => net.pending === 0 || net.offline)
@@ -458,6 +460,7 @@ export function logout(): Promise<boolean> {
     // 401: a sessão já não valia, e não há o que encerrar.
     if (!(await once('POST', 'logout', {}).then(() => true, (err) => err instanceof ApiError && err.status === 401))) return false
     left = true
+    await Promise.race([last().catch(() => {}), new Promise((r) => setTimeout(r, 2000))])
     await forgetReads()
     location.assign('/')
     return true

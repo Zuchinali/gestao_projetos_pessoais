@@ -148,3 +148,14 @@ self.addEventListener('notificationclick', (event) => {
     })(),
   )
 })
+
+// O aviso da manhã, com o app fechado (server/push.ts). A mesma tag do lembrete de src/pwa.ts: um substitui o outro.
+self.addEventListener('push', (event) => {
+  const { body = 'Veja o que há para hoje.', count = 0 } = event.data?.json() ?? {}
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification('Projetos', { body, tag: 'hoje', icon: '/icons/icon-192.png', data: { url: '/#/hoje' } }),
+      count && self.navigator.setAppBadge?.(count)?.catch(() => {}),
+    ]),
+  )
+})

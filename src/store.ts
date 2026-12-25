@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Agenda, AgendaItem, Bookmark, Doc, DocMeta, Space, SpaceData, Status, Task, TrashItem, WithNext } from '../shared/types.ts'
+import type { Agenda, AgendaItem, Backups, Bookmark, Doc, DocMeta, InboxItem, Restored, Space, SpaceData, Status, Task, TrashItem, WithNext } from '../shared/types.ts'
 import {
   ApiError, getNet, keepRead, lastRead, patchRead, pendingWrites, read, readOrLast, refusedText, restoreTrash, resumeWrites, undoDelete, write,
   writesIdle, type Saved, type Trashed,
@@ -8,6 +8,7 @@ import { pushed, type Dates } from './blockers.ts'
 import { duePatch, formatDate, formatDue, toDay, today, addDays } from './dates.ts'
 import { moveBefore } from './order.ts'
 import { dropRecent } from './recents.ts'
+import { go, itemRoute } from './router.ts'
 import { copyText, toast } from './ui.tsx'
 
 /** O texto de um doc que não pôde entrar no original vira uma cópia, em vez de se perder. */
@@ -16,14 +17,14 @@ export const copyTitle = (title: string) => `${title.trim().slice(0, 280) || 'Se
 /**
  * O aviso de uma gravação que o servidor recusou. Na hora, basta o motivo: a pessoa acabou de fazer a alteração. Fora de
  * hora (retomada de outra sessão, ou recusada bem depois de feita, sem conexão) diz também de que item era. Se a
- * gravação levava um texto (descrição da tarefa, doc), o aviso, que fica até ser dispensado, deixa copiá-lo; se a cópia
+ * gravação levava um texto (descrição da tarefa, doc, anotação), o aviso, que fica até ser dispensado, deixa copiá-lo; se a cópia
  * falhar, ele volta.
  */
 function refused(err: unknown, resumed?: Saved): undefined {
   const reason = err instanceof Error ? err.message : 'Não deu para salvar.'
   const saved = resumed ?? (err instanceof ApiError ? err.saved : undefined)
   const explain = saved && (resumed || (err as ApiError).late)
-  const text = [saved?.body?.content, saved?.body?.description].find((t) => typeof t === 'string' && t.trim()) as string | undefined
+  const text = [saved?.body?.content, saved?.body?.description, saved?.body?.text].find((t) => typeof t === 'string' && t.trim()) as string | undefined
   const warn = () =>
     toast(explain ? refusedText(saved, reason) : reason, 'error', {
       action: text ? { label: 'Copiar o texto', run: async () => void ((await copyText(text)) || warn()) } : undefined,
@@ -334,6 +335,52 @@ export function useSpaces() {
     [data, error, fresh, reload, mutate],
   )
 }
+
+/** A tela Backups e o lembrete da barra lateral. */
+export const useBackups = () => useResource<Backups>('backups')
+
+export type SendTo = { kind: 'task' | 'doc' | 'bookmark'; space_id: number }
+/** A caixa de entrada. Use uma vez só, no Shell: o número na barra lateral e a tela mostram a mesma lista. */
+export function useInbox() {
+  const { data, error, reload, mutate } = useResource<InboxItem[]>('inbox')
+  return useMemo(
+    () => ({
+      items: data,
+      error,
+      reload,
+      /** Guarda `text`: como item novo ou no lugar do de `item`. Com `to`, vai direto para um espaço (e `item` sai da caixa). */
+      save: async (text: string, to?: SendTo, item?: InboxItem) => {
+        const temp = tempId--
+        if (!to) toast(item ? 'Salvo na caixa de entrada' : 'Guardado na caixa de entrada', 'info', { action: { label: 'Ver', run: () => go({ page: 'entrada' }) } })
+        else warnOffline('vai para o espaço')
+        const saved = await mutate(
+          (d) => (item ? (to ? without(d, item.id) : patchById(d, item.id, { text })) : to ? d : [{ id: temp, text, created_at: new Date().toISOString() }, ...d]),
+          () => write<InboxItem | Restored>('POST', item ? `inbox/${item.id}` : 'inbox', () => ({ text, ...to })),
+          (d, r) => ('kind' in r ? d : d.map((x) => (x.id === temp ? r : x))),
+        )
+        if (!saved || !('kind' in saved)) return
+        reloadAll()
+        toast({ task: 'Virou tarefa', doc: 'Virou doc', bookmark: 'Virou bookmark' }[saved.kind as SendTo['kind']], 'info', {
+          action: { label: 'Abrir', run: () => go(itemRoute(saved.kind, saved.space_id, saved.id)) },
+        })
+      },
+      remove: (id: number) => {
+        const gone = mutate((d) => without(d, id), () => write('DELETE', `inbox/${id}`))
+        toast('Excluído da caixa de entrada', 'info', {
+          action: { label: 'Desfazer', run: async () => {
+            warnOffline('o item volta')
+            await gone
+            await write('POST', `inbox/${id}/restore`, () => ({})).catch(refused)
+            void reload()
+          } },
+        })
+        return gone
+      },
+    }),
+    [data, error, reload, mutate],
+  )
+}
+export type Inbox = ReturnType<typeof useInbox>
 
 /** A tela Lixeira. Restaurar, excluir de vez e esvaziar tiram a linha na hora; se o servidor recusar, o aviso diz por quê e a lista volta. */
 export function useTrash() {

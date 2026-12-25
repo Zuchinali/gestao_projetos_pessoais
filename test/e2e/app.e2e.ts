@@ -927,7 +927,7 @@ const P = 'Passar massa'
 const Q = 'Dar a primeira demão'
 const LATE = 'Pagar o pintor'
 const atToday = (p: Page = page) => p.waitForURL((url) => url.hash === '#/hoje')
-const todayLink = () => page.locator('nav a.today-link')
+const todayLink = () => page.locator('nav a.today-link[href="#/hoje"]')
 /** Uma seção da tela Hoje, pelo título: "Atrasadas", "Hoje", "Próximos 7 dias" ou "Concluídas na semana". */
 const todaySection = (p: Page, name: string) => p.locator('.today section').filter({ has: p.locator('h2', { hasText: new RegExp(`^${name}`) }) })
 /** O número ao lado de "Hoje" na barra lateral; sem número, 0. */

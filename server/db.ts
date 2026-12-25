@@ -119,6 +119,26 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE docs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE spaces ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
   `,
+  // Caixa de entrada; ajustes do servidor (senha trocada pela tela, endereço do calendário…); aparelhos que recebem o
+  // aviso da manhã. As duas últimas não são conteúdo: voltar a um backup não mexe nelas (KEPT, em backup.ts).
+  `
+  CREATE TABLE inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    deleted_at TEXT
+  ) STRICT;
+  CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+  CREATE TABLE push (
+    endpoint TEXT PRIMARY KEY,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    hour INTEGER NOT NULL,
+    tz TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    sent_day TEXT NOT NULL DEFAULT ''
+  ) STRICT;
+  `,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length
@@ -184,6 +204,16 @@ function copiarAntes(db: DatabaseSync, path: string, destino: number, agora = ne
     .slice(3)
     .forEach((f) => rmSync(join(dir, f), { force: true }))
 }
+
+/** Os ajustes do servidor, guardados no banco. */
+export type Settings = { get: (key: string) => string | null; set: (key: string, value: string | null) => void }
+export const settings = (db: DatabaseSync): Settings => ({
+  get: (key) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null,
+  set: (key, value) => {
+    if (value === null) db.prepare('DELETE FROM settings WHERE key = ?').run(key)
+    else db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value)
+  },
+})
 
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
   db.exec('BEGIN IMMEDIATE')

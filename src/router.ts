@@ -5,8 +5,8 @@ import { leaveField } from './api.ts'
 export const TABS = ['quadro', 'gantt', 'docs', 'bookmarks'] as const
 export type Tab = (typeof TABS)[number]
 
-/** As telas que não são de um espaço: #/hoje e #/lixeira. */
-export const PAGES = ['hoje', 'lixeira'] as const
+/** As telas que não são de um espaço: #/hoje, #/entrada, #/lixeira… */
+export const PAGES = ['hoje', 'entrada', 'lixeira', 'backups', 'ajustes'] as const
 export type Page = (typeof PAGES)[number]
 
 /** #/e/<espaço>/<aba>/<item>: o item é a tarefa (quadro, gantt) ou o doc (docs) aberto. Ou #/<página>, sem espaço. */
@@ -22,6 +22,21 @@ export function parse(hash: string): Route {
     tab: TABS.find((t) => t === tab) ?? 'quadro',
     itemId: num(item),
   }
+}
+
+/**
+ * Com o que o app foi aberto de fora (public/manifest.webmanifest): um atalho do ícone (/?acao=tarefa) ou o
+ * "Compartilhar" do celular (/compartilhar?title=…&text=…&url=…), que aqui vira um texto só, sem repetir partes.
+ */
+export type Launch = { action?: 'tarefa' | 'buscar'; shared?: string }
+export function readLaunch({ pathname, searchParams }: URL): Launch | null {
+  if (pathname === '/compartilhar') {
+    const parts = ['title', 'text', 'url'].map((k) => searchParams.get(k)?.trim() ?? '')
+    const shared = parts.filter((p, i) => p && !parts.some((q, j) => i !== j && q.includes(p) && (q !== p || j < i))).join('\n').slice(0, 10_000)
+    return shared ? { shared } : {}
+  }
+  const action = searchParams.get('acao')
+  return action === 'tarefa' || action === 'buscar' ? { action } : null
 }
 
 export function href({ page, spaceId, tab, itemId }: Partial<Route>): string {

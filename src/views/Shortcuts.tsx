@@ -12,6 +12,7 @@ const GROUPS: [title: string, rows: [keys: string[], does: string][]][] = [
     [['1', '2', '3', '4'], 'Quadro, Gantt, Docs e Bookmarks'],
     [['H'], 'Hoje: o que está atrasado e o que vence nos próximos dias'],
     [['N'], 'Nova tarefa'],
+    [['I'], 'Anotar uma ideia na caixa de entrada'],
     [['Ctrl', 'K'], 'Buscar em tudo, ir para um espaço ou rodar uma ação'],
     [['/'], 'Filtrar as tarefas; nos Docs e nos Bookmarks, buscar; sem campo na tela, buscar em tudo'],
     [['T'], 'No Gantt, ir para hoje'],

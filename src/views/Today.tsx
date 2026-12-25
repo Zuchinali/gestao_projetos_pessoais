@@ -2,6 +2,7 @@ import { Bell, CalendarCheck, CalendarDays, Check, Clock } from 'lucide-react'
 import { useRef, useState } from 'react'
 import type { Agenda, AgendaItem } from '../../shared/types.ts'
 import { dayTitle, dueShortcuts, formatDue, today } from '../dates.ts'
+import { canPush, pushOn } from '../push.ts'
 import { askNotifications, notifyPermission, remind } from '../reminders.ts'
 import { href } from '../router.ts'
 import { announce, BlockedBadge, colorVar, Dialog, EmptyState, Field, IconButton, Menu, PRIORITIES, RepeatMark } from '../ui.tsx'
@@ -62,7 +63,10 @@ export function Today({ agenda, complete, postpone }: {
     // O botão dá lugar ao texto: o foco fica na tela, em vez de cair no começo da página.
     if (answer !== 'default') root.current?.focus()
     // O lembrete de hoje sai já como notificação: é a prova de que ficou ligado.
-    if (answer === 'granted') remind(agenda.overdue.length, agenda.today.length)
+    if (answer !== 'granted') return
+    remind(agenda.overdue.length, agenda.today.length)
+    // E liga o aviso da manhã, que chega com o app fechado; a hora se muda em Ajustes.
+    if (await canPush()) await pushOn(8).catch(() => {})
   }
 
   const shown = sections(agenda)

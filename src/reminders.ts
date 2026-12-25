@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
+import { reminderText } from '../shared/text.ts'
 import type { Agenda } from '../shared/types.ts'
 import { read, useNet } from './api.ts'
 import { today } from './dates.ts'
 import { notify } from './pwa.ts'
+import { pushHour } from './push.ts'
 import { go, href } from './router.ts'
 import { recall, remember, toast } from './ui.tsx'
 
-/** "3 atrasadas e 2 para hoje". Só uma das partes quando a outra é zero; '' quando não há nada. */
-export function reminderText(overdue: number, due: number): string {
-  return [overdue && `${overdue} ${overdue === 1 ? 'atrasada' : 'atrasadas'}`, due && `${due} para hoje`].filter(Boolean).join(' e ')
-}
+export { reminderText }
 
 /**
  * A permissão de notificação do navegador: 'default' = ainda não decidida; null = aqui não há como notificar.
@@ -38,7 +37,7 @@ const said = new Map<string, string>()
  * O lembrete do dia: chame a cada leitura da agenda, com quantas estão atrasadas e quantas vencem hoje. Só a primeira
  * chamada de cada dia neste aparelho avisa ("3 atrasadas e 2 para hoje · Ver"); com a permissão dada, o mesmo texto sai
  * também como notificação do navegador. O dia conta mesmo sem nada a avisar: tarefa criada depois não dispara lembrete.
- * ponytail: só com o app aberto; com ele fechado precisa de push (fase de publicação).
+ * Com o app fechado quem avisa é o aviso da manhã (push.ts); onde ele está ligado, a notificação daqui não sai também.
  */
 export function remind(overdue: number, due: number) {
   const day = today()
@@ -55,7 +54,7 @@ export function remind(overdue: number, due: number) {
   if (globalThis.document?.visibilityState !== 'hidden' && first(SEEN) && text && location.hash !== href({ page: 'hoje' })) {
     toast(text, 'info', { action: { label: 'Ver', run: () => go({ page: 'hoje' }) } })
   }
-  if (notifyPermission() !== 'granted' || !first(NOTIFIED) || !text) return
+  if (pushHour() !== null || notifyPermission() !== 'granted' || !first(NOTIFIED) || !text) return
   // Pelo service worker, onde há um; o clique abre a tela Hoje. Se o navegador recusar (notify devolve false), fica só
   // o aviso na tela.
   void notify(text, href({ page: 'hoje' }))
@@ -65,12 +64,12 @@ const GAP = 5000
 
 /**
  * Quantas tarefas estão atrasadas ou vencem hoje (o número ao lado de "Hoje") o dia em que isso foi contado e
- * quantas atrasadas há em cada espaço (`late`). Lê a
+ * quantas atrasadas há em cada espaço (`late`); `counted`: já houve uma leitura, o número é de verdade. Lê a
  * agenda ao abrir, ao voltar o foco, quando as gravações terminam e quando o dia vira com o app aberto, no máximo uma
  * vez a cada 5 s; cada leitura passa pelo lembrete do dia. Use uma vez só no app (o Shell).
  */
-export function useAgendaCount(): { count: number; day: string; late: Record<number, number> } {
-  const [state, setState] = useState(() => ({ count: 0, day: today(), late: {} as Record<number, number> }))
+export function useAgendaCount(): { count: number; day: string; late: Record<number, number>; counted: boolean } {
+  const [state, setState] = useState(() => ({ count: 0, day: today(), late: {} as Record<number, number>, counted: false }))
   const [asked, setAsked] = useState(0)
   const ready = useNet((n) => n.pending === 0 && !n.offline && !n.locked)
   const last = useRef(0)
@@ -105,7 +104,7 @@ export function useAgendaCount(): { count: number; day: string; late: Record<num
       const [overdue, due] = [agenda.overdue.length, agenda.today.length]
       const late: Record<number, number> = {}
       for (const t of agenda.overdue) late[t.space_id] = (late[t.space_id] ?? 0) + 1
-      const next = { count: overdue + due, day: today(), late }
+      const next = { count: overdue + due, day: today(), late, counted: true }
       setState((s) => (JSON.stringify(s) === JSON.stringify(next) ? s : next))
       remind(overdue, due)
     }, Math.max(0, last.current + GAP - Date.now()))

@@ -2,8 +2,9 @@ import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
 import { createApp, listenError, missingVolume } from './app.ts'
 import { passwordProblem } from './auth.ts'
-import { startBackups } from './backup.ts'
+import { backupPlace, startBackups } from './backup.ts'
 import { openDb } from './db.ts'
+import { startPush } from './push.ts'
 
 /** Recusa subir: uma mensagem curta, sem pilha de erro, e código de saída 1. */
 function stop(message: string): never {
@@ -28,11 +29,13 @@ const noVolume = missingVolume(dbPath, production)
 if (noVolume) stop(noVolume)
 const db = openDb(dbPath)
 startBackups(db, dbPath)
+startPush(db)
 const server = createApp({
   db,
   password,
   dist: resolve(import.meta.dirname, '../dist'),
   ipHeader: ipHeader.toLowerCase(),
+  backups: backupPlace(dbPath),
 })
 // Porta ocupada chega pelo evento; porta inválida, pela exceção do listen.
 const noPort = (err: unknown) => stop(listenError(err, port))

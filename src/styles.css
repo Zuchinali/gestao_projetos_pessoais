@@ -240,7 +240,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .space-link:focus-visible { outline-offset: -2px; }
 .active .space-link { color: var(--accent); font-weight: 600; }
 /* "Hoje", acima dos espaços: uma linha como a deles, com o contador de atrasadas e de hoje no fim. */
-.today-link { flex: none; margin: 0 2px 10px; padding: 3px 9px; }
+.today-link { flex: none; margin: 0 2px; padding: 3px 9px; }
+.today-link + .sidebar-head { margin-top: 10px; }
 .today-link[aria-current] { background: var(--accent-dim); color: var(--accent); font-weight: 600; }
 @media (hover: hover) { .today-link:hover { color: var(--accent); } }
 .nav-count { margin-left: auto; color: var(--ink-dim); font: 400 12px/1 var(--font-mono); }
@@ -371,6 +372,19 @@ kbd { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(-
 .trash-main { display: grid; flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
 .trash-meta { color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); }
 .trash-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Backups, Ajustes e Caixa de entrada usam o esqueleto da Lixeira; .panel é um bloco de texto com as ações dele. */
+.panel { padding: 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); }
+.panel p { margin: 0; }
+.panel p:empty { display: none; }
+.panel .panel-short { width: auto; justify-self: start; }
+.panel-error { color: var(--danger); font-weight: 600; }
+.panel-form { display: grid; gap: 10px; max-width: 420px; }
+.inbox-text { display: -webkit-box; overflow: hidden; white-space: pre-line; -webkit-box-orient: vertical; -webkit-line-clamp: 6; }
+.capture-where { display: grid; gap: 10px; }
+.capture-where .segments { flex-wrap: wrap; }
+.foot-note { margin-left: auto; color: var(--ink-dim); }
+.foot-note.late { color: var(--danger); }
 
 /*
   Anexos (src/files.ts), no painel da tarefa e nos docs: a lista (.files), cada arquivo numa linha (.file-row) com a

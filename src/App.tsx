@@ -1,29 +1,34 @@
 import {
-  Archive, ArchiveRestore, ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, CalendarCheck, CalendarOff, ChartNoAxesGantt, CircleAlert, CircleDollarSign, CloudAlert, CornerDownRight, Download,
-  Dumbbell, FileText, FolderPlus, Gamepad2, Heart, House, Keyboard, LibraryBig, Lightbulb, ListFilter, LogOut, MenuIcon,
-  MoreHorizontal, Palette, PanelLeft, PanelLeftClose, Pencil, Plane, Plus, Rocket, RotateCw, Search, Share, ShoppingCart, Smartphone, Sprout, SquareKanban, Tag, Target, Trash2,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, CalendarCheck, CalendarOff, ChartNoAxesGantt, CircleAlert, CircleDollarSign, CloudAlert, CornerDownRight, DatabaseBackup,
+  Dumbbell, FileText, FolderPlus, Gamepad2, Heart, House, Inbox as InboxIcon, Keyboard, LibraryBig, Lightbulb, ListFilter, LogOut, MenuIcon,
+  MoreHorizontal, Palette, PanelLeft, PanelLeftClose, Pencil, Plane, Plus, Rocket, RotateCw, Search, Settings, Share, ShoppingCart, Smartphone, Sprout, SquareKanban, Tag, Target, Trash2,
   Wrench, type LucideIcon,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import type { Space, SpaceData, Task } from '../shared/types.ts'
 import { copyForOffline, getNet, leaveLater, login, logout, read, useNet } from './api.ts'
 import { today } from './dates.ts'
 import { filterTasks, inherit, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
 import { installApp, useInstall, watchVersion } from './pwa.ts'
+import { pushPause, pushResume, setBadge } from './push.ts'
 import { useAgendaCount } from './reminders.ts'
 import { addRecent, dropRecent } from './recents.ts'
-import { closeItem, go, href, TABS, useRoute, type Page, type Route, type Tab } from './router.ts'
-import { useAgenda, useSpaces, useSpaceStore, useTrash, type SpaceStore, type TaskViewProps } from './store.ts'
+import { closeItem, go, href, readLaunch, TABS, useRoute, type Page, type Route, type Tab } from './router.ts'
+import { useAgenda, useBackups, useInbox, useSpaces, useSpaceStore, useTrash, type SpaceStore, type TaskViewProps } from './store.ts'
 import {
   ColorPicker, colorVar, confirmDialog, Dialog, EmptyState, Field, IconButton, Menu, nextColor, Overlays, PRIORITIES, recall, remember,
   reopen, SaveState, ThemeMenu, toast, toggleTheme, useMedia,
 } from './ui.tsx'
+import { BackupsPage, savedText } from './views/BackupsPage.tsx'
 import { Board } from './views/Board.tsx'
 import { Bookmarks } from './views/Bookmarks.tsx'
+import { Capture } from './views/Capture.tsx'
 import { Docs } from './views/Docs.tsx'
 import { Gantt } from './views/Gantt.tsx'
+import { InboxPage } from './views/InboxPage.tsx'
 import { NewTask } from './views/NewTask.tsx'
 import { SearchPalette, type Command } from './views/Search.tsx'
+import { SettingsPage } from './views/SettingsPage.tsx'
 import { GANTT_TODAY, Shortcuts } from './views/Shortcuts.tsx'
 import { TaskActionsHost } from './views/task-actions.tsx'
 import { PriorityFlag, TaskPanel } from './views/TaskPanel.tsx'
@@ -36,13 +41,17 @@ const TAB_INFO: Record<Tab, { label: string; icon: typeof FileText }> = {
   docs: { label: 'Docs', icon: FileText },
   bookmarks: { label: 'Bookmarks', icon: BookmarkIcon },
 }
-const PAGE_TITLE: Record<Page, string> = { hoje: 'Hoje', lixeira: 'Lixeira' }
+const PAGE_TITLE: Record<Page, string> = { hoje: 'Hoje', entrada: 'Caixa de entrada', lixeira: 'Lixeira', backups: 'Backups', ajustes: 'Ajustes' }
 const LAST_SPACE = 'ultimo-espaco'
 /** "recolhida" ou "fixa": a escolha da pessoa para a barra lateral. */
 const SIDEBAR = 'barra'
 /** A aba em que cada espaço foi deixado: é nela que ele abre de novo. */
 const LAST_TAB = 'aba:'
 const lastTab = (spaceId: number) => TABS.find((t) => t === recall(LAST_TAB + spaceId))
+
+// Aberto por um atalho do ícone ou pelo "Compartilhar": o pedido é lido uma vez e sai do endereço, para recarregar não repetir.
+const launch = readLaunch(new URL(location.href))
+if (launch) history.replaceState(null, '', launch.action === 'tarefa' ? '/' : '/#/hoje')
 
 // Uma vez por página, e por isso fora dos componentes. O aviso fica até ser dispensado e não recarrega sozinho: quem
 // decide a hora é a pessoa (o que foi digitado e ainda não saiu continua guardado no aparelho).
@@ -62,7 +71,12 @@ async function signOut() {
     })
     if (!sure) return
   }
-  if (await logout()) return
+  // Quem saiu não recebe mais o aviso da manhã neste aparelho; ao entrar de novo ele volta (pushResume).
+  const quiet = async () => {
+    setBadge(0)
+    await pushPause()
+  }
+  if (await logout(quiet)) return
   // A sessão venceu enquanto esperava: a tela de senha já está na frente, e a pergunta não abre por cima dela.
   if (getNet().locked) return
   const n = getNet().pending
@@ -80,7 +94,9 @@ async function signOut() {
     action: 'Sair mesmo assim',
     danger: false,
   })
-  if (ok) leaveLater()
+  if (!ok) return
+  leaveLater()
+  void quiet().catch(() => {})
 }
 
 export function App() {
@@ -174,7 +190,11 @@ function Shell() {
   const [editing, setEditing] = useState<Space | 'new' | null>(null)
   const [drawer, setDrawer] = useState(false)
   /** "Nova tarefa" abre a janela; "Novo doc" (da paleta) cria na hora. Os dois acontecem no SpaceView, que tem a store. */
-  const [creating, setCreating] = useState<'task' | 'doc' | null>(null)
+  const [creating, setCreating] = useState<'task' | 'doc' | null>(launch?.action === 'tarefa' ? 'task' : null)
+  /** A janela "Anotar": '' vazia, ou com o texto que veio do "Compartilhar". */
+  const [capturing, setCapturing] = useState<string | null>(launch?.shared ?? null)
+  const inbox = useInbox()
+  const backups = useBackups()
   const [help, setHelp] = useState(false)
   /** A barra lateral como gaveta: na tela estreita, sempre; na larga, se a pessoa a recolheu (no celular deitado, já começa assim). */
   const narrow = useMedia('(max-width: 760px)')
@@ -184,7 +204,7 @@ function Shell() {
   const asDrawer = narrow || collapsed
   /** Celular em pé: as ações mais usadas ficam ao alcance do polegar, e saem do topo. */
   const bottomBar = useMedia('(max-width: 760px) and (min-device-height: 481px)')
-  const [searching, setSearching] = useState(false)
+  const [searching, setSearching] = useState(launch?.action === 'buscar')
   /** Muda quando um espaço é excluído: se a Lixeira é a tela aberta, ela relê a lista, que não saberia do item novo. */
   const [trashRev, setTrashRev] = useState(0)
   const space = spaces?.find((s) => s.id === route.spaceId)
@@ -198,7 +218,18 @@ function Shell() {
    */
   const [asked, setAsked] = useState(route.spaceId)
   /** Atrasadas + para hoje, ao lado de "Hoje" e no título da aba; `day` refaz a tela Hoje quando o dia vira. */
-  const { count, day, late } = useAgendaCount()
+  const { count, day, late, counted } = useAgendaCount()
+  const locked = useNet((n) => n.locked)
+  // Antes da primeira leitura o número não se sabe: o que o aviso da manhã pôs no ícone fica.
+  useEffect(() => {
+    if (counted && !locked) setBadge(count)
+  }, [count, counted, locked])
+  useEffect(() => {
+    if (locked) return
+    // Depois de o service worker instalar e sem disputar com a abertura.
+    const timer = setTimeout(pushResume, 5000)
+    return () => clearTimeout(timer)
+  }, [locked])
 
   // A cópia para usar sem conexão: um pouco depois de abrir, para não disputar com a tela, e na volta do foco.
   useEffect(() => {
@@ -266,6 +297,7 @@ function Shell() {
         } else setSearching(true)
       } else if (key === 'h') go({ page: 'hoje' })
       else if (key === 'n' && canCreate) setCreating('task')
+      else if (key === 'i') setCapturing('')
       else if (!spaceId) return
       else if (tab) go({ spaceId, tab })
       else if (key === 't' && route.tab === 'gantt') dispatchEvent(new Event(GANTT_TODAY))
@@ -386,13 +418,28 @@ function Shell() {
     ...(spaces ?? []).map((s) => ({ kind: 'espaço' as const, label: s.archived ? `${s.name} (arquivado)` : s.name, run: () => go({ spaceId: s.id, tab: lastTab(s.id) }) })),
     ...(canCreate ? [{ kind: 'ação' as const, label: 'Nova tarefa', run: () => setCreating('task') }] : []),
     ...(space ? [{ kind: 'ação' as const, label: 'Novo doc', run: () => setCreating('doc') }] : []),
-    { kind: 'ação', label: 'Hoje', run: () => go({ page: 'hoje' }) },
-    { kind: 'ação', label: 'Lixeira', run: () => go({ page: 'lixeira' }) },
+    { kind: 'ação', label: 'Anotar', run: () => setCapturing('') },
+    ...(Object.keys(PAGE_TITLE) as Page[]).map((page) => ({ kind: 'ação' as const, label: PAGE_TITLE[page], run: () => go({ page }) })),
     { kind: 'ação', label: 'Trocar tema', run: toggleTheme },
     { kind: 'ação', label: 'Atalhos', run: () => setHelp(true) },
   ]
 
   if (!spaces && !error) return <Boot />
+
+  const copied = backups.data && savedText(backups.data.saved)
+  /** Onde cai o que se cria fora de um espaço: o último usado, ou o primeiro. */
+  const home = space?.id ?? targets.find((s) => s.id === Number(recall(LAST_SPACE)))?.id ?? targets[0]?.id
+  const pages: Record<Page, () => ReactNode> = {
+    hoje: () => <TodayPage key={day} />,
+    lixeira: () => <TrashPage key={trashRev} onSpaceRestored={reload} />,
+    entrada: () => inbox.items
+      ? <InboxPage inbox={inbox} items={inbox.items} spaces={targets} spaceId={home} onCapture={() => setCapturing('')} />
+      : inbox.error ? <LoadError message={inbox.error} retry={inbox.reload} /> : <Loading />,
+    backups: () => backups.data
+      ? <BackupsPage data={backups.data} reload={backups.reload} />
+      : backups.error ? <LoadError message={backups.error} retry={backups.reload} /> : <Loading />,
+    ajustes: () => <SettingsPage />,
+  }
 
   const spaceRow = (s: Space) => {
     const i = active.indexOf(s)
@@ -461,6 +508,11 @@ function Shell() {
           <span>Hoje</span>
           {count > 0 && <span className="nav-count num">{count}<span className="sr-only"> atrasadas ou para hoje</span></span>}
         </a>
+        <a className="today-link" {...pageLink('entrada')}>
+          <InboxIcon size={16} aria-hidden />
+          <span>Caixa de entrada</span>
+          {Boolean(inbox.items?.length) && <span className="nav-count num">{inbox.items!.length}<span className="sr-only"> para organizar</span></span>}
+        </a>
         <div className="sidebar-head">
           <h2 className="prompt">Espaços</h2>
           <IconButton label="Novo espaço" onClick={() => setEditing('new')}><Plus size={18} /></IconButton>
@@ -484,13 +536,17 @@ function Shell() {
             </button>
           )}
           <a className="btn btn-ghost" {...pageLink('lixeira')}><Trash2 size={16} /> Lixeira</a>
+          <a className="btn btn-ghost" {...pageLink('backups')}>
+            <DatabaseBackup size={16} /> Backups
+            {copied && <span className={copied.late ? 'foot-note late' : 'foot-note'}>{copied.text}</span>}
+          </a>
+          <a className="btn btn-ghost" {...pageLink('ajustes')}><Settings size={16} /> Ajustes</a>
           {install && (
             <button type="button" className="btn btn-ghost" onClick={() => (install === 'ios' ? setInstallHelp(true) : installApp())}>
               <Smartphone size={16} /> Instalar app
             </button>
           )}
           <button type="button" className="btn btn-ghost keys-link" title="Atalhos de teclado (?)" onClick={() => setHelp(true)}><Keyboard size={16} /> Atalhos</button>
-          <a className="btn btn-ghost" href="/api/backup" download={`projetos-${today()}.db`}><Download size={16} /> Baixar backup</a>
           <button type="button" className="btn btn-ghost" onClick={() => void signOut()}><LogOut size={16} /> Sair</button>
         </div>
       </nav>
@@ -533,13 +589,14 @@ function Shell() {
               <Plus size={16} /><span>Nova tarefa</span>
             </button>
           )}
+          {!bottomBar && (
+            <IconButton label="Anotar" title="Anotar na caixa de entrada (I)" aria-keyshortcuts="I" onClick={() => setCapturing('')}><Lightbulb size={18} /></IconButton>
+          )}
           <ThemeMenu />
         </header>
         <main ref={view} className="view">
-          {route.page === 'hoje' ? (
-            <TodayPage key={day} />
-          ) : route.page ? (
-            <TrashPage key={trashRev} onSpaceRestored={reload} />
+          {route.page ? (
+            pages[route.page]()
           ) : space ? (
             <SpaceView
               key={space.id} space={space} spaces={targets} route={route} onMissing={reload}
@@ -562,6 +619,7 @@ function Shell() {
             <a className="icon-btn" aria-label="Hoje" title="Hoje" {...pageLink('hoje')}><CalendarCheck size={20} aria-hidden /></a>
             {menuButton({})}
             <IconButton label="Buscar" onClick={() => setSearching(true)}><Search size={20} /></IconButton>
+            <IconButton label="Anotar" onClick={() => setCapturing('')}><Lightbulb size={20} /></IconButton>
             {canCreate && <IconButton label="Nova tarefa" onClick={() => setCreating('task')}><Plus size={22} /></IconButton>}
           </nav>
         )}
@@ -573,10 +631,11 @@ function Shell() {
       {/* Com um espaço aberto, quem abre a janela é o SpaceView, que tem a store: o cartão aparece na hora. */}
       {creating === 'task' && !space && canCreate && (
         <NewTask
-          spaces={targets} spaceId={targets.find((s) => s.id === Number(recall(LAST_SPACE)))?.id ?? targets[0]!.id}
+          spaces={targets} spaceId={home!}
           due={route.page === 'hoje' ? today() : ''} onClose={() => setCreating(null)}
         />
       )}
+      {capturing !== null && <Capture inbox={inbox} spaces={targets} spaceId={home} shared={capturing} onClose={() => setCapturing(null)} />}
       {searching && <SearchPalette commands={commands()} onClose={() => setSearching(false)} />}
       <TaskActionsHost spaces={spaces ?? []} />
     </div>

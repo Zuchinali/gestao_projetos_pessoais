@@ -21,7 +21,7 @@ fingir('history', {
 })
 fingir('dispatchEvent', () => true)
 fingir('HashChangeEvent', Event)
-const { closeItem, go, href, itemRoute, parse } = await import('../src/router.ts')
+const { closeItem, go, href, itemRoute, parse, readLaunch } = await import('../src/router.ts')
 
 test('#/lixeira é uma página sem espaço, e o endereço dela ida e volta dá no mesmo', () => {
   assert.deepEqual(parse('#/lixeira'), { page: 'lixeira', spaceId: null, tab: 'quadro', itemId: null })
@@ -65,4 +65,14 @@ test('fechar o item aberto a partir da própria lista volta no histórico; abert
   visitar('#/e/2/gantt/9')
   closeItem(parse(location.hash))
   assert.deepEqual(enderecos(), ['#/e/2/gantt'])
+})
+
+test('aberto de fora: o "Compartilhar" vira um texto só, sem repetir partes, e o atalho do ícone vira uma ação', () => {
+  const abre = (s: string) => readLaunch(new URL(s, 'https://app.teste'))
+  const partilha = (p: Record<string, string>) => abre(`/compartilhar?${new URLSearchParams(p)}`)
+  assert.deepEqual(partilha({ title: 'Bolo', text: 'https://a.com' }), { shared: 'Bolo\nhttps://a.com' })
+  assert.deepEqual(partilha({ title: 'Bolo', text: 'Bolo https://a.com', url: 'https://a.com' }), { shared: 'Bolo https://a.com' })
+  assert.deepEqual(partilha({ text: 'igual', url: 'igual' }), { shared: 'igual' })
+  assert.deepEqual(partilha({}), {})
+  assert.deepEqual([abre('/?acao=tarefa'), abre('/?acao=apagar'), abre('/')], [{ action: 'tarefa' }, null, null])
 })

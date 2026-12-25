@@ -204,6 +204,7 @@ export function purgeTrash(db: DatabaseSync, now = new Date()): number {
   const limit = new Date(now.getTime() - TRASH_DAYS * 86_400_000).toISOString()
   return tx(db, () => {
     db.prepare('DELETE FROM files WHERE deleted_at < ?').run(limit)
+    db.prepare('DELETE FROM inbox WHERE deleted_at < ?').run(limit)
     return dropTrash(db, 'trash.deleted_at < ?1', limit)
   })
 }
@@ -639,6 +640,44 @@ export function createApi(db: DatabaseSync) {
     return one(`SELECT ${FILE_COLS} FROM files WHERE id = ?`, fileId)
   }
 
+  const INBOX = 'SELECT id, text, created_at FROM inbox'
+  const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).toWellFormed()}…` : s)
+  /** Um texto solto vira tarefa, doc ou bookmark: a primeira linha é o título, e o resto, o texto. */
+  function deliver(body: string, kind: unknown, spaceId: number) {
+    const split = (s: string, max: number) => {
+      const [first = '', ...rest] = s.trim().split('\n')
+      return { title: cut(first.trim(), max), rest: first.length > max ? s.trim() : rest.join('\n').trim() }
+    }
+    const made = (table: Table, row: Body) => ({ kind: KIND[table], space_id: spaceId, id: create(table, { space_id: spaceId, ...row }).id })
+    get('spaces', spaceId)
+    if (kind === 'task') {
+      const { title, rest } = split(body, 500)
+      return made('tasks', { status_id: firstStatus(spaceId) ?? bad('O espaço de destino não tem colunas.'), title, description: rest })
+    }
+    if (kind === 'doc') {
+      const { title, rest } = split(body, 300)
+      return made('docs', { title, content: rest })
+    }
+    if (kind !== 'bookmark') return bad('Tipo inválido.')
+    const link = /https?:\/\/\S+/i.exec(body)?.[0].replace(/[.,;!?'">]+$/, '') ?? bad('O texto não tem um link.')
+    const { title, rest } = split(body.replace(link, ''), 300)
+    return made('bookmarks', { url: link, title: title || (URL.canParse(link) ? new URL(link).hostname : link), description: cut(rest, 2000) })
+  }
+  /** Guarda na caixa de entrada (nova, ou `itemId` com outro texto) ou, com `kind`, manda direto para um espaço. */
+  function keep(body: Body, itemId?: number) {
+    const s = text('Texto', 10_000, true)(body.text) as string
+    const live = 'WHERE id = ? AND deleted_at IS NULL'
+    if (itemId !== undefined && !one(`${INBOX} ${live}`, itemId)) fail(404, 'Este item não está mais na caixa de entrada.')
+    if (body.kind !== undefined) {
+      const made = deliver(s, body.kind, id(body.space_id) as number)
+      if (itemId !== undefined) db.prepare('DELETE FROM inbox WHERE id = ?').run(itemId)
+      return made
+    }
+    if (itemId === undefined) return one(`${INBOX} WHERE id = ?`, db.prepare('INSERT INTO inbox (text) VALUES (?)').run(s).lastInsertRowid)
+    db.prepare(`UPDATE inbox SET text = ? ${live}`).run(s, itemId)
+    return one(`${INBOX} ${live}`, itemId)
+  }
+
   function trashList() {
     const counts = ['statuses', 'tasks', 'docs', 'bookmarks'].map((t) => `'${t}', json_array_length(t.payload, '$.${t}')`)
     return all(`
@@ -786,6 +825,19 @@ export function createApi(db: DatabaseSync) {
 
     if (table === 'search' && is('GET', 1)) return search(query.get('q') ?? '')
     if (table === 'agenda' && is('GET', 1)) return agenda()
+    if (table === 'inbox') {
+      if (is('GET', 1)) return all(`${INBOX} WHERE deleted_at IS NULL ORDER BY id DESC`)
+      if (is('POST', 1)) return keep(body)
+      if (is('POST', 2)) return keep(body, num(rawId))
+      // Excluir tem volta, como nos anexos: só marca, e a limpeza de 30 dias apaga.
+      const mark = (at: string | null) => {
+        if (!db.prepare('UPDATE inbox SET deleted_at = ? WHERE id = ?').run(at, num(rawId)).changes) fail(404, 'Este item não existe mais.')
+        return null
+      }
+      if (is('DELETE', 2)) return mark(new Date().toISOString())
+      if (is('POST', 3) && action === 'restore') return mark(null)
+      fail(404, 'Rota não encontrada.')
+    }
     if (table === 'trash') {
       if (is('GET', 1)) return trashList()
       if (is('DELETE', 1)) {

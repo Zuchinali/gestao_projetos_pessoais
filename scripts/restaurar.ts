@@ -2,36 +2,7 @@
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { backupTo, localDay } from '../server/backup.ts'
-import { SCHEMA_VERSION } from '../server/db.ts'
-
-/** Recusa, dizendo o motivo, o arquivo que não serve de backup. */
-function validate(origem: string) {
-  if (!existsSync(origem)) throw new Error(`Não encontrei o arquivo ${origem}.`)
-  let integro = false
-  let temEspacos = false
-  let versao = 0
-  try {
-    const db = new DatabaseSync(origem, { readOnly: true })
-    try {
-      integro = (db.prepare('PRAGMA integrity_check').get() as { integrity_check: string }).integrity_check === 'ok'
-      temEspacos = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'spaces'").get() !== undefined
-      versao = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-    } finally {
-      db.close()
-    }
-  } catch {
-    // não é SQLite ou não dá para ler: `integro` fica falso
-  }
-  if (!integro) throw new Error(`${origem} não é um banco SQLite íntegro. Nada foi alterado.`)
-  if (!temEspacos) throw new Error(`${origem} não é um backup do Projetos (falta a tabela de espaços). Nada foi alterado.`)
-  if (versao > SCHEMA_VERSION) {
-    throw new Error(
-      `Este backup é de uma versão mais nova do app (banco v${versao}; este código vai até v${SCHEMA_VERSION}). ` +
-        'Atualize o app e rode de novo. Nada foi alterado.',
-    )
-  }
-}
+import { backupTo, checkBackup, localDay } from '../server/backup.ts'
 
 /** Guarda o banco atual ao lado dele e devolve o caminho da cópia. */
 function keepCurrent(destino: string): string {
@@ -62,7 +33,7 @@ function keepCurrent(destino: string): string {
 /** Põe `origem` no lugar de `destino`. Devolve onde ficou a cópia do banco anterior, ou null se não havia. */
 export function restore(origem: string, destino: string): string | null {
   if (resolve(origem) === resolve(destino)) throw new Error('O backup e o banco atual são o mesmo arquivo.')
-  validate(origem)
+  checkBackup(origem)
   // Tudo o que pode falhar vem antes de mexer no banco atual: primeiro a cópia nova inteira, depois a troca.
   mkdirSync(dirname(destino), { recursive: true })
   const novo = `${destino}.restaurando`

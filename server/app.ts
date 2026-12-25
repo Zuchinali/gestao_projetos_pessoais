@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -8,11 +8,16 @@ import type { DatabaseSync } from 'node:sqlite'
 import { gzipSync } from 'node:zlib'
 import { createApi, HttpError } from './api.ts'
 import { COOKIE, createAuth } from './auth.ts'
-import { backupTo } from './backup.ts'
+import { addBackup, backupPath, backupTo, listBackups, restoreBackup, type BackupPlace } from './backup.ts'
+import { calendar } from './calendar.ts'
+import { settings } from './db.ts'
 import { MAX_FILE, sendFile, TOO_BIG } from './files.ts'
+import { createPush } from './push.ts'
 
 const MAX_BODY = 9_000_000 // um doc de 2 milhões de caracteres acentuados ainda cabe
 const MAX_LOGIN = 10_000
+const MAX_BACKUP = 300_000_000
+const CALENDAR = '/calendario/'
 const GZIP_MIN = 1024 // abaixo disso o gzip não paga o próprio cabeçalho
 
 const TYPES: Record<string, string> = {
@@ -65,10 +70,12 @@ function describe(err: unknown): string {
 const acceptsGzip = (req: IncomingMessage) => /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
 
 /** `ipHeader`: cabeçalho em que o proxy da hospedagem escreve o endereço do visitante; vazio = conexão direta. */
-export type AppOptions = { db: DatabaseSync; password: string; dist: string; ipHeader?: string }
+export type AppOptions = { db: DatabaseSync; password: string; dist: string; ipHeader?: string; backups?: BackupPlace }
 
-export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
-  const auth = createAuth(password)
+export function createApp({ db, password, dist, ipHeader = '', backups }: AppOptions) {
+  const store = settings(db)
+  const auth = createAuth(password, Date.now, store)
+  const push = createPush(db)
   const api = createApi(db)
   const files = new Map<string, { raw: Buffer; gz: Buffer | null }>()
 
@@ -96,11 +103,19 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
     res.end(gzip ? hit.gz : hit.raw)
   }
 
-  async function backup(res: ServerResponse) {
+  /** Anota de quando é a cópia mais nova que saiu do servidor: é o que o lembrete da barra lateral conta. */
+  const SAVED = 'backup-baixado'
+  const saved = (at: string) => {
+    if (at > (store.get(SAVED) ?? '')) store.set(SAVED, at)
+  }
+
+  /** `file`: uma das cópias guardadas; sem ele, uma feita agora. */
+  async function backup(res: ServerResponse, at: string, file?: string) {
     const tmp = join(tmpdir(), `projetos-${randomUUID()}.db`)
     try {
-      backupTo(db, tmp)
-      const data = await readFile(tmp)
+      if (!file) backupTo(db, tmp)
+      const data = await readFile(file ?? tmp)
+      if (at) saved(at)
       res.writeHead(200, {
         ...HEADERS,
         'Content-Type': 'application/vnd.sqlite3',
@@ -111,6 +126,48 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
     } finally {
       await rm(tmp, { force: true })
     }
+  }
+
+  /** O endereço deste app como quem pediu o vê. */
+  const originOf = (req: IncomingMessage) => `${req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host ?? 'localhost'}`
+
+  /** Os prazos para um calendário de fora. O endereço secreto faz o papel da senha: errado ou desligado, é 404. */
+  function sendCalendar(req: IncomingMessage, res: ServerResponse, given: string) {
+    const hash = (s: string) => createHash('sha256').update(s).digest()
+    const token = store.get('calendario')
+    if (!token || !timingSafeEqual(hash(given), hash(`${token}.ics`))) throw new HttpError(404, 'Calendário não encontrado.')
+    res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.end(calendar(db, originOf(req)))
+  }
+
+  /** O que é do servidor, e não dos espaços: backups, calendário e aviso da manhã. undefined = não é daqui. */
+  async function own(method: string, path: string, body: Record<string, unknown>, req: IncomingMessage, res: ServerResponse): Promise<unknown> {
+    const [, file, action] = /^backups(?:\/([^/]+)(?:\/(restore))?)?$/.exec(path) ?? []
+    if (method === 'GET' && path === 'backups') return { files: backups ? listBackups(backups) : [], saved: store.get(SAVED) }
+    if (path.startsWith('backups') && !backups) throw new HttpError(404, 'Este servidor não guarda backups.')
+    if (method === 'POST' && path === 'backups') return { file: addBackup(backups!, body.data as Uint8Array) }
+    if (method === 'POST' && file && action) return { before: restoreBackup(db, backups!, file) }
+    if (method === 'GET' && file && !action) {
+      const copy = backupPath(backups!, file)
+      const { kind, at } = listBackups(backups!).find((b) => b.file === file)!
+      await backup(res, kind === 'sent' ? '' : at, copy) // a enviada já estava fora do servidor
+      return null
+    }
+    const address = () => {
+      const token = store.get('calendario')
+      return { path: token && `${CALENDAR}${token}.ics` }
+    }
+    if (path === 'calendar' && method === 'GET') return address()
+    if (path === 'calendar' && method === 'POST') {
+      // Ligar de novo troca o endereço: o de antes para de funcionar.
+      store.set('calendario', body.on ? randomBytes(24).toString('base64url') : null)
+      return address()
+    }
+    if (path === 'push' && method === 'GET') return { key: push.publicKey() }
+    if (path === 'push' && method === 'POST') return push.subscribe(body, originOf(req)) ?? null
+    if (path === 'push/off' && method === 'POST') return push.unsubscribe(body.endpoint) ?? null
+    if (path === 'push/test' && method === 'POST') return (await push.test(body.endpoint)) ?? null
+    return undefined
   }
 
   async function route(req: IncomingMessage, res: ServerResponse) {
@@ -140,6 +197,7 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
       } catch {
         throw new HttpError(400, 'Endereço inválido.')
       }
+      if (pathname.startsWith(CALENDAR)) return sendCalendar(req, res, pathname.slice(CALENDAR.length))
       return serveStatic(pathname, req, res)
     }
 
@@ -149,8 +207,10 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
     if (!isLogin && !auth.valid(readCookie(req, COOKIE))) throw new HttpError(401, 'Entre com a sua senha.')
     // Enviar anexo é o único pedido cujo corpo não é JSON: os bytes do arquivo, com limite próprio.
     const upload = path === 'files' && method === 'POST'
-    const body = upload
+    const body: Record<string, unknown> = upload
       ? { data: await readUpload(req) }
+      : path === 'backups' && method === 'POST'
+        ? { data: await readUpload(req, MAX_BACKUP, 'O backup passa de 300 MB. Restaure com o app parado (veja o README).') }
       : method === 'POST' || method === 'PATCH'
         ? await readJson(req, isLogin ? MAX_LOGIN : MAX_BODY)
         : {}
@@ -172,7 +232,25 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
       cookie('', 0)
       return json(req, res, 200, { ok: true })
     }
-    if (path === 'backup' && method === 'GET') return backup(res)
+    if ((path === 'password' || path === 'logout-others') && method === 'POST') {
+      if (path === 'password') {
+        const { current, next } = body
+        if (typeof next !== 'string' || next.length < 12 || next.length > 200) throw new HttpError(400, 'A senha nova precisa ter de 12 a 200 caracteres.')
+        const result = auth.login(typeof current === 'string' ? current.slice(0, 500) : '', clientIp(req))
+        // 403, e não 401: a sessão continua valendo.
+        if (result === 'wrong') throw new HttpError(403, 'A senha atual está incorreta.')
+        if (typeof result === 'string') throw new HttpError(429, 'Muitas tentativas. Espere 15 minutos.')
+        auth.renew(next)
+      } else auth.renew()
+      push.clear()
+      // Todas as sessões caíram: este aparelho recebe uma nova e continua dentro.
+      const { token, maxAge } = auth.session()
+      cookie(token, maxAge)
+      return json(req, res, 200, { ok: true })
+    }
+    if (path === 'backup' && method === 'GET') return backup(res, new Date().toISOString())
+    const mine = await own(method, path, body, req, res)
+    if (mine !== undefined) return res.headersSent ? undefined : json(req, res, 200, mine)
     const header = (name: string) => String(req.headers[name] ?? '')
     const result = api(method, path, url.searchParams, body, header('idempotency-key'), header('x-today'), header('x-made'))
     if (method === 'GET' && /^files\/\d+$/.test(path)) return sendFile(res, result as Parameters<typeof sendFile>[1], header('if-none-match'))
@@ -184,7 +262,7 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
       const known = err instanceof HttpError
       const status = known ? err.status : 500
       // Só o caminho: a query pode levar o texto de uma busca.
-      if (status >= 500) log(`erro ${status} ${req.method} ${(req.url ?? '/').split('?')[0]}: ${describe(err)}`)
+      if (status >= 500) log(`erro ${status} ${req.method} ${(req.url ?? '/').split('?')[0]!.replace(/(\/calendario\/).+/, '$1…')}: ${describe(err)}`)
       if (res.headersSent) return res.destroy()
       json(req, res, status, {
         error: known ? err.message : 'Erro interno no servidor.',
@@ -241,13 +319,13 @@ function readBody(req: IncomingMessage, max: number, tooBig: string): Promise<Bu
   })
 }
 
-function readUpload(req: IncomingMessage): Promise<Buffer> {
+function readUpload(req: IncomingMessage, max = MAX_FILE, tooBig = TOO_BIG): Promise<Buffer> {
   // O mesmo cuidado do "Envie JSON": formulário de outro site só consegue mandar estes três tipos, ou nenhum.
   const type = req.headers['content-type'] ?? ''
   if (!type || /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\b/i.test(type)) {
     throw new HttpError(415, 'Envie o arquivo com Content-Type application/octet-stream.')
   }
-  return readBody(req, MAX_FILE, TOO_BIG)
+  return readBody(req, max, tooBig)
 }
 
 async function readJson(req: IncomingMessage, max: number): Promise<Record<string, unknown>> {

@@ -13,6 +13,9 @@ O que dá para fazer:
   PDF) e ver os anexos.
 - **Bookmarks**: links guardados, com busca.
 - **Tela Hoje e lembretes**: o que está atrasado, o que vence ou começa hoje e os próximos 7 dias, dia a dia, com "Adiar".
+- **Caixa de entrada**: anotar uma ideia na hora e organizar depois. No Android, o app também aparece em "Compartilhar".
+- **Aviso da manhã** com o app fechado, e **prazos no Google Agenda** por um endereço particular.
+- **Backups pela tela**: baixar, voltar para uma cópia, e um lembrete de quando foi o último.
 - **Tarefas que repetem**: por dia, dia útil, semana, mês ou ano, a cada N, contando do prazo ou da conclusão. "Pular esta
   vez" leva à próxima data.
 - **Anexos**: arquivos e imagens nas tarefas e nos docs.
@@ -189,9 +192,53 @@ navegador.
 
 Pela rede local a conversa entre o celular e o computador não é cifrada. Use só na rede da sua casa, não em Wi-Fi público.
 
+## Caixa de entrada, compartilhar e atalhos do ícone
+
+- **Anotar** (a lâmpada no alto da tela, ou embaixo no celular; tecla `I`) guarda uma ideia sem perguntar espaço nem
+  coluna. Ela fica na **Caixa de entrada**, na barra lateral. Lá, **Organizar** a transforma em tarefa, bookmark ou doc
+  de um espaço. Funciona sem conexão.
+- **Compartilhar** (Android, com o app instalado): em outro app, escolha Compartilhar → Projetos. Um link já vem como
+  bookmark e um texto como tarefa, no último espaço usado. Nada é salvo antes de você tocar em "Guardar". Entram textos
+  e links, não fotos nem arquivos.
+- **Segurar o ícone** do app instalado mostra três atalhos: Nova tarefa, Hoje e Buscar.
+- **Número no ícone**: as atrasadas mais as de hoje. Aparece no app instalado no computador (Edge ou Chrome). No Android
+  o Chrome não mostra o número: o ícone ganha só um ponto quando há uma notificação.
+
+Quem instalou o app antes desta versão pode esperar até um dia para o Android atualizar os atalhos e o "Compartilhar".
+Se não aparecerem, desinstale e instale de novo: os dados ficam no servidor.
+
+## Aviso da manhã
+
+Em **Ajustes → Aviso da manhã**, ligue em cada aparelho e escolha a hora. Chega uma notificação por dia, mesmo com o app
+fechado: "3 atrasadas e 2 para hoje". Tocar nela abre a tela Hoje. Em dia sem nada, não chega nada.
+
+- Precisa do endereço `https://` e do servidor ligado na hora. Se ele estiver parado, tenta por até 3 horas.
+- "Enviar um teste" manda um aviso na hora.
+- A mensagem passa pelo serviço de avisos do navegador (Google, Mozilla, Microsoft ou Apple), cifrada: ele não a lê.
+- "Sair" desliga o aviso no aparelho; ao entrar de novo ele volta sozinho.
+
+## Prazos no Google Agenda
+
+Em **Ajustes → Prazos no calendário**, crie o endereço e adicione-o ao Google Agenda **pelo computador** (Outras agendas
+→ Do URL). Cada tarefa aberta com prazo vira um evento de dia inteiro, e aparece também no celular.
+
+- Precisa do app publicado: o Google não alcança o `localhost`.
+- **Quem tiver o endereço lê os títulos e os prazos, sem senha.** "Trocar endereço" e "Desligar" cortam o antigo na hora.
+- O Google relê o endereço quando quer: uma mudança pode levar horas para aparecer.
+
+## Trocar a senha
+
+Em **Ajustes → Senha e aparelhos**, digite a senha atual e a nova (12 caracteres ou mais). Os outros aparelhos saem na
+hora. "Sair dos outros aparelhos" faz só isso, sem trocar a senha.
+
+A senha trocada pela tela vale no lugar da `APP_PASSWORD`, que continua sendo a saída para quem esquece: veja abaixo.
+
 ## Esqueci a senha
 
-A senha fica no arquivo `.env`, na pasta do projeto, na linha `APP_PASSWORD=`.
+**Se você já trocou a senha pela tela**, ela não está escrita em lugar nenhum. Mude a `APP_PASSWORD` para um valor
+**diferente do atual** (no `.env` ou no painel da hospedagem) e reinicie: a da tela é esquecida e vale esta.
+
+Se não trocou, a senha fica no arquivo `.env`, na pasta do projeto, na linha `APP_PASSWORD=`.
 
 1. Abra o `.env` no Bloco de Notas. Você pode ler a senha ali, ou trocar por outra.
    Não use o caractere `#` na senha: o que vem depois dele é ignorado. Se quiser usar, escreva a senha entre aspas.
@@ -227,14 +274,23 @@ Três coisas para saber:
 - **Os backups ficam no mesmo disco do banco.** Se o disco estragar, vão os dois. De vez em quando, copie um backup
   para outro lugar (um pendrive, uma pasta sincronizada), ou aponte `BACKUP_DIR` para outro disco.
 
-### Baixar backup
+### A tela Backups
 
-Na barra lateral do app, **Baixar backup** baixa uma cópia do banco como ele está agora, com o nome
-`projetos-AAAA-MM-DD.db`. Use antes de qualquer coisa arriscada.
+Na barra lateral, **Backups** mostra há quantos dias saiu a última cópia do servidor. Fica em vermelho se nunca saiu uma
+ou se faz mais de 14 dias. O app não manda cópias sozinho para outro lugar: baixe e guarde onde preferir. Na tela:
 
-### Restaurar
+- **Baixar backup de agora** baixa o banco como ele está neste momento, com o nome `projetos-AAAA-MM-DD.db`.
+- Cada cópia do servidor aparece com data e tamanho, e dá para **Baixar** ou **Voltar para esta cópia**.
+- **Enviar uma cópia baixada** põe na lista um arquivo que estava com você (até 300 MB), para poder voltar a ele.
 
-Restaurar troca o banco atual por um backup. O estado atual é guardado antes, então dá para voltar atrás.
+Voltar para uma cópia troca espaços, tarefas, docs, bookmarks, anexos e caixa de entrada em todos os aparelhos. Antes
+disso o estado atual entra na lista, então dá para voltar atrás; essas cópias ficam por 14 dias. Das enviadas ficam as 3 últimas. A
+senha, o endereço do calendário e os avisos não mudam.
+
+### Restaurar pelo terminal
+
+Serve quando o app não abre, ou para bancos muito grandes. Troca o arquivo do banco inteiro por um backup, inclusive a
+senha trocada pela tela e o endereço do calendário. O estado atual é guardado antes, então dá para voltar atrás.
 
 1. **Pare o servidor** (Ctrl+C na janela dele). Sempre faça isso primeiro.
 
@@ -304,6 +360,7 @@ Aperte `?` no app para ver esta lista. Os atalhos de uma tecla só valem quando 
 | `1` `2` `3` `4` | Quadro, Gantt, Docs e Bookmarks |
 | `H` | Hoje: o que está atrasado e o que vence nos próximos dias |
 | `N` | Nova tarefa, inclusive na tela Hoje |
+| `I` | Anotar uma ideia na caixa de entrada |
 | `Ctrl` + `K` | Buscar em tudo, ir para um espaço ou rodar uma ação |
 | `/` | Filtrar as tarefas; nos Docs e nos Bookmarks, buscar; sem campo na tela, buscar em tudo |
 | `T` | No Gantt, ir para hoje |
@@ -503,13 +560,13 @@ npm run dev:api
 npm run dev
 ```
 
-Conferir tudo de uma vez (tipos, os 257 testes de unidade e a compilação):
+Conferir tudo de uma vez (tipos, os 279 testes de unidade e a compilação):
 
 ```
 npm run check
 ```
 
-Testes de tela (81 cenários, pouco mais de um minuto; usam o Edge ou o Chrome já instalado):
+Testes de tela (91 cenários, pouco mais de um minuto; usam o Edge ou o Chrome já instalado):
 
 ```
 npm run test:e2e
@@ -552,7 +609,7 @@ Princípios da casa:
 ## Limites conhecidos
 
 - **Uma pessoa só.** Há uma senha única, sem contas nem permissões. Rode uma instância só: o banco não é compartilhado.
-- **Lembretes só com o app aberto.** Com o app fechado, nenhum aviso chega.
+- **O aviso da manhã é um por dia.** Não há aviso por tarefa nem por hora.
 - **Anexos**: até 10 MB por arquivo e 50 por tarefa ou doc. Enviar um anexo precisa de conexão. Imagens PNG, JPEG, GIF
   e WebP abrem na tela; os outros tipos só baixam.
 - **Dois aparelhos**: o que muda num aparece no outro em até 60 segundos. Se a mesma tarefa mudar nos dois, etiquetas e

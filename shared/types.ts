@@ -119,6 +119,13 @@ export type SearchHit = {
   snippet: string
 }
 
+/** Uma ideia guardada sem espaço. O id é negativo enquanto ela não chegou ao servidor. */
+export type InboxItem = { id: number; text: string; created_at: string }
+/** Uma cópia do banco. `at`: o dia (diária) ou o instante (as outras). 'before' = feita antes de voltar a um backup; 'sent' = enviada pela tela. */
+export type BackupFile = { file: string; kind: 'daily' | 'before' | 'sent'; at: string; size: number }
+/** `saved`: de quando é a cópia mais nova que saiu do servidor (baixada); null = nenhuma. */
+export type Backups = { files: BackupFile[]; saved: string | null }
+
 /** Tudo de um espaço, já ordenado para exibição. */
 export type SpaceData = { statuses: Status[]; tasks: Task[]; docs: DocMeta[]; bookmarks: Bookmark[] }
 

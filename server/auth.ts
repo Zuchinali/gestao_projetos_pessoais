@@ -1,4 +1,5 @@
-import { createHash, createHmac, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import type { Settings } from './db.ts'
 
 const SESSION_MS = 180 * 24 * 60 * 60 * 1000
 const WINDOW_MS = 15 * 60 * 1000
@@ -36,12 +37,52 @@ export function visitor(ip: string): string {
   return [...left, ...zeros, ...right].slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(':')
 }
 
-export function createAuth(password: string, now: () => number = Date.now) {
+const slow = (password: string, salt: string) => scryptSync(password.normalize('NFC'), salt, 32)
+const memory = (): Settings => {
+  const m = new Map<string, string>()
+  return { get: (k) => m.get(k) ?? null, set: (k, v) => void (v === null ? m.delete(k) : m.set(k, v)) }
+}
+
+/**
+ * O que a tela mudou no acesso. `env`: de qual APP_PASSWORD isto vale (o hash dela); trocada na hospedagem, tudo aqui é
+ * esquecido e vale a de lá, que é a saída para quem esqueceu a senha. `secret` entra na chave das sessões: um novo
+ * encerra todas. `hash`: a senha escolhida na tela; '' = ainda é a APP_PASSWORD.
+ */
+type Access = { env: string; salt: string; secret: string; hash: string }
+
+export function createAuth(password: string, now: () => number = Date.now, store: Settings = memory()) {
+  let access = JSON.parse(store.get('acesso') ?? 'null') as Access | null
+  if (access && slow(password, access.salt).toString('base64url') !== access.env) {
+    store.set('acesso', null)
+    access = null
+  }
   // A chave nasce da senha: trocar a senha invalida todas as sessões abertas.
-  const key = scryptSync(password.normalize('NFC'), 'plat-projetos/v1', 32)
+  const makeKey = () => slow(password, `plat-projetos/v1${access?.secret ?? ''}`)
+  let key = makeKey()
   // A tentativa é comparada com um hash rápido: scrypt a cada erro deixaria qualquer um travar o servidor. Quem freia
-  // a adivinhação é o limite de tentativas.
-  const expected = sha256(password)
+  // a adivinhação é o limite de tentativas. Da senha trocada pela tela o banco só tem o hash lento: o rápido é
+  // guardado na memória na primeira vez que alguém acerta depois de o servidor subir.
+  let expected = access?.hash ? null : sha256(password)
+  const matches = (input: string) => {
+    if (expected) return timingSafeEqual(sha256(input), expected)
+    if (!timingSafeEqual(slow(input, access!.salt), Buffer.from(access!.hash, 'base64url'))) return false
+    expected = sha256(input)
+    return true
+  }
+  /** Chave nova: todas as sessões abertas deixam de valer. */
+  function renew(next?: string) {
+    const salt = randomBytes(16).toString('base64url')
+    if (next === undefined && access?.hash) access = { ...access, secret: randomBytes(16).toString('base64url') }
+    else {
+      access = {
+        env: slow(password, salt).toString('base64url'), salt, secret: randomBytes(16).toString('base64url'),
+        hash: next === undefined ? '' : slow(next, salt).toString('base64url'),
+      }
+      expected = sha256(next ?? password)
+    }
+    store.set('acesso', JSON.stringify(access))
+    key = makeKey()
+  }
   const sign = (exp: string) => createHmac('sha256', key).update(`sessao:${exp}`).digest()
   const fails = new Map<string, { count: number; until: number; told?: true }>()
 
@@ -61,14 +102,18 @@ export function createAuth(password: string, now: () => number = Date.now) {
         f.told = true
         return 'blocked'
       }
-      if (!timingSafeEqual(sha256(input), expected)) {
+      if (!matches(input)) {
         fails.set(ip, { count: (f?.count ?? 0) + 1, until: t + WINDOW_MS })
         return 'wrong'
       }
       fails.delete(ip)
-      const exp = String(t + SESSION_MS)
+      return this.session()
+    },
+    session() {
+      const exp = String(now() + SESSION_MS)
       return { token: `${exp}.${sign(exp).toString('base64url')}`, maxAge: SESSION_MS / 1000 }
     },
+    renew,
     valid(token: string | undefined): boolean {
       const [exp, mac, extra] = (token ?? '').split('.')
       if (!exp || !mac || extra !== undefined || !(Number(exp) > now())) return false
