@@ -5,12 +5,12 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
-import { chromium } from 'playwright-core'
+import { chromium, type Locator } from 'playwright-core'
 import { seed } from '../../scripts/semear.ts'
 import { createApi } from '../../server/api.ts'
 import { createApp } from '../../server/app.ts'
 import { openDb } from '../../server/db.ts'
-import type { Doc, Space, SpaceData } from '../../shared/types.ts'
+import type { Doc, FileInfo, Space, SpaceData } from '../../shared/types.ts'
 
 const sair = (msg: string): never => {
   console.error(msg)
@@ -25,7 +25,8 @@ const senha = randomBytes(12).toString('hex')
 const db = openDb(':memory:')
 seed(db, { tarefas: 120 })
 // O primeiro espaço é o grande. A tarefa do painel é a primeira dele com descrição e subtarefas.
-const pedir = <T>(metodo: string, caminho: string, corpo: Record<string, unknown> = {}) => createApi(db)(metodo, caminho, new URLSearchParams(), corpo) as T
+const pedir = <T>(metodo: string, caminho: string, corpo: Record<string, unknown> = {}, consulta: Record<string, string> = {}) =>
+  createApi(db)(metodo, caminho, new URLSearchParams(consulta), corpo) as T
 const ler = <T>(caminho: string) => pedir<T>('GET', caminho)
 const espacos = ler<Space[]>('spaces')
 const espaco = espacos[0]!
@@ -50,6 +51,17 @@ pedir('DELETE', `spaces/${espacos.at(-1)!.id}`)
 const porId = new Map(tasks.map((t) => [t.id, t]))
 const bloqueada = tasks.find((t) => t.start_date && t.blocked_by.some((id) => (porId.get(id)?.due_date ?? '') > t.start_date!))!
 pedir('PATCH', `tasks/${bloqueada.id}`, { repeat: 'week' })
+// Anexos: a tarefa semeada com uma imagem e um texto. A mesma imagem entra num doc, depois do primeiro parágrafo; e um
+// doc novo, que nenhuma janela abre, serve para a tela "sem conexão e nunca aberto aqui".
+const anexada = tasks.find((t) => t.files > 1)!
+const { data: imagem } = db.prepare("SELECT data FROM files WHERE type = 'image/png'").get() as { data: Uint8Array }
+const ilustrado = ler<Doc>(`docs/${docs.findLast((d) => d.id !== doc.id)!.id}`)
+const noDoc = pedir<FileInfo>('POST', 'files', { data: imagem }, { kind: 'doc', id: String(ilustrado.id), name: 'esboço da tela.png' })
+const [titulo, ...resto] = ilustrado.content.split('\n')
+pedir('PATCH', `docs/${ilustrado.id}`, { content: [titulo, '', `![${noDoc.name}](/api/files/${noDoc.id})`, ...resto].join('\n'), rev: ilustrado.rev })
+const nuncaAberto = pedir<Doc>('POST', 'docs', { space_id: espaco.id, title: 'Roteiro da visita', content: 'Chegar às 9h.' })
+// Mexido "ontem": em tela larga a aba Docs abre sozinha o doc mexido por último, e este não pode ser aberto por ninguém.
+db.prepare('UPDATE docs SET updated_at = ? WHERE id = ?').run(new Date(Date.now() - 864e5).toISOString(), nuncaAberto.id)
 
 const browser =
   (await chromium.launch({ channel: 'msedge' }).catch(() => null)) ??
@@ -66,15 +78,18 @@ try {
       await context.addInitScript((t) => localStorage.setItem('tema', t), tema)
       const page = await context.newPage()
       page.setDefaultTimeout(15_000)
-      const foto = async (tela: string) => {
-        await page.evaluate(() => document.fonts.ready.then(() => {}))
+      const foto = async (tela: string, alvo = page) => {
+        await alvo.evaluate(() => document.fonts.ready.then(() => {}))
         // O ponteiro fica onde foi o último clique: fora do caminho, para nada sair com cara de "mouse em cima".
-        await page.mouse.move(0, 0)
+        await alvo.mouse.move(0, 0)
         const arquivo = `${tela}-${largura}x${altura}-${nome}.png`
         // animations: 'disabled' leva as entradas suaves (janela, painel, gaveta) direto ao fim.
-        await page.screenshot({ path: resolve(pasta, arquivo), animations: 'disabled' })
+        await alvo.screenshot({ path: resolve(pasta, arquivo), animations: 'disabled' })
         console.log(arquivo)
       }
+      /** Espera as imagens de dentro de `onde` carregarem: a miniatura e a imagem do doc vêm do servidor. */
+      const carregadas = (onde: Locator) => onde.locator('img').evaluateAll((lista) =>
+        Promise.all(lista.map((img) => (img as HTMLImageElement).decode())).then(() => {}))
       const aba = (rotulo: string) => page.getByRole('navigation', { name: 'Seções do espaço' }).getByRole('link', { name: rotulo }).click()
 
       await page.goto(base)
@@ -125,6 +140,18 @@ try {
       await painel.getByRole('button', { name: 'Fechar' }).click()
       await painel.waitFor({ state: 'detached' })
 
+      // Painel com anexos: a imagem com miniatura e o arquivo com ícone. Fechado, o cartão dela mostra o clipe com o número.
+      await page.goto(`${base}/#/e/${espaco.id}/quadro/${anexada.id}`)
+      const comAnexos = page.getByRole('dialog', { name: anexada.title })
+      await comAnexos.locator('.file-row').nth(1).waitFor()
+      await comAnexos.locator('.tp-files').scrollIntoViewIfNeeded()
+      await carregadas(comAnexos.locator('.tp-files'))
+      await foto('painel-anexos')
+      await comAnexos.getByRole('button', { name: 'Fechar' }).click()
+      await comAnexos.waitFor({ state: 'detached' })
+      await page.locator('.bd-card', { hasText: anexada.title }).scrollIntoViewIfNeeded()
+      await foto('quadro-clipe')
+
       // Painel da tarefa bloqueada: o campo "Repetir"; depois a seção de dependências, e a busca do campo dela aberta.
       await page.goto(`${base}/#/e/${espaco.id}/quadro/${bloqueada.id}`)
       const dependente = page.getByRole('dialog', { name: bloqueada.title })
@@ -159,6 +186,19 @@ try {
       await docs.first().click()
       await page.getByLabel('Texto do doc em Markdown').waitFor()
       await foto('docs')
+
+      // Doc com imagem: o texto em edição (com a barra que ganhou o botão "Imagem") e a leitura.
+      await page.goto(`${base}/#/e/${espaco.id}/docs/${ilustrado.id}`)
+      const modo = (rotulo: string) => page.getByRole('group', { name: 'Modo de exibição' }).getByRole('button', { name: rotulo }).click()
+      await modo('Editar')
+      await page.getByRole('button', { name: 'Imagem', exact: true }).waitFor()
+      await foto('doc-imagem-edicao')
+      await modo('Visualizar')
+      const leitura = page.getByRole('region', { name: 'Visualização' })
+      await leitura.locator('img').waitFor()
+      await carregadas(leitura)
+      await foto('doc-imagem-leitura')
+      await modo('Editar')
 
       // Histórico do doc que ganhou versões: a lista e, escolhida a mais antiga, o texto dela.
       await page.goto(`${base}/#/e/${espaco.id}/docs/${doc.id}`)
@@ -199,6 +239,41 @@ try {
       await page.goto(`${base}/#/lixeira`)
       await page.locator('.main:not([inert]) .trash-row').first().waitFor()
       await foto('lixeira')
+
+      // Nova versão: numa janela com o relógio do Playwright, a olhada do app em "/" recebe um HTML que cita outro
+      // script; um minuto depois sai o aviso, que fica até ser dispensado.
+      const outra = await context.newPage()
+      outra.setDefaultTimeout(15_000)
+      await outra.clock.install()
+      await outra.goto(`${base}/#/e/${espaco.id}/quadro`)
+      await outra.locator('[aria-roledescription="cartão"]').first().waitFor()
+      await outra.evaluate(() => navigator.serviceWorker.ready.then(() => {}))
+      const html = (await (await fetch(base)).text()).replace(/\/assets\/index-[\w-]+\.js/, '/assets/index-outraversao.js')
+      await context.route(`${base}/`, (r) => (r.request().resourceType() === 'fetch' ? r.fulfill({ contentType: 'text/html', body: html }) : r.fallback()))
+      await outra.clock.fastForward(61_000)
+      await outra.locator('.toast', { hasText: 'Nova versão disponível' }).waitFor()
+      await foto('nova-versao', outra)
+      await context.unroute(`${base}/`)
+      await outra.close()
+
+      // Sem conexão, depois de uma visita normal: o app abre com o que o aparelho guardou e avisa no topo. O doc que
+      // este aparelho nunca abriu diz isso; e "Sair" pergunta antes.
+      await page.goto(`${base}/#/e/${espaco.id}/quadro`)
+      await page.locator('[aria-roledescription="cartão"]').first().waitFor()
+      await page.evaluate(() => navigator.serviceWorker.ready.then(() => {}))
+      await context.setOffline(true)
+      await page.reload()
+      await page.locator('[aria-roledescription="cartão"]').first().waitFor()
+      await page.locator('.save-state.offline').first().waitFor()
+      await foto('sem-conexao')
+      await page.goto(`${base}/#/e/${espaco.id}/docs/${nuncaAberto.id}`)
+      await page.getByText('Este doc ainda não foi aberto neste aparelho.').waitFor()
+      await foto('sem-conexao-doc')
+      // No celular o "Sair" fica na gaveta de espaços.
+      if (largura <= 760) await page.getByRole('button', { name: 'Espaços', exact: true }).click()
+      await page.getByRole('button', { name: 'Sair' }).click()
+      await page.getByRole('alertdialog', { name: 'Sair sem conexão?' }).waitFor()
+      await foto('sem-conexao-sair')
       await context.close()
     }
   }

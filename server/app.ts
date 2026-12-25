@@ -8,6 +8,7 @@ import { gzipSync } from 'node:zlib'
 import { createApi, HttpError } from './api.ts'
 import { COOKIE, createAuth } from './auth.ts'
 import { backupTo } from './backup.ts'
+import { MAX_FILE, sendFile, TOO_BIG } from './files.ts'
 
 const MAX_BODY = 9_000_000 // um doc de 2 milhões de caracteres acentuados ainda cabe
 const MAX_LOGIN = 10_000
@@ -97,7 +98,13 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
     // Sem sessão, nada além do login chega a ser lido.
     const isLogin = path === 'login' && method === 'POST'
     if (!isLogin && !auth.valid(readCookie(req, COOKIE))) throw new HttpError(401, 'Entre com a sua senha.')
-    const body = method === 'POST' || method === 'PATCH' ? await readJson(req, isLogin ? MAX_LOGIN : MAX_BODY) : {}
+    // Enviar anexo é o único pedido cujo corpo não é JSON: os bytes do arquivo, com limite próprio.
+    const upload = path === 'files' && method === 'POST'
+    const body = upload
+      ? { data: await readUpload(req) }
+      : method === 'POST' || method === 'PATCH'
+        ? await readJson(req, isLogin ? MAX_LOGIN : MAX_BODY)
+        : {}
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''
     const cookie = (value: string, maxAge: number) =>
       res.setHeader('Set-Cookie', `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`)
@@ -115,7 +122,9 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
     }
     if (path === 'backup' && method === 'GET') return backup(res)
     const header = (name: string) => String(req.headers[name] ?? '')
-    json(res, 200, api(method, path, url.searchParams, body, header('idempotency-key'), header('x-today')))
+    const result = api(method, path, url.searchParams, body, header('idempotency-key'), header('x-today'))
+    if (method === 'GET' && /^files\/\d+$/.test(path)) return sendFile(res, result as Parameters<typeof sendFile>[1], header('if-none-match'))
+    json(res, 200, result)
   }
 
   return createServer((req, res) => {
@@ -143,19 +152,43 @@ function readCookie(req: IncomingMessage, name: string): string | undefined {
   }
 }
 
+/**
+ * O corpo inteiro, até `max` bytes. Tamanho declarado acima do limite é recusado antes de ler; o que chega é contado, e
+ * corpo que passa do limite (ou do tamanho que declarou) deixa de ser guardado na hora. A conexão não é derrubada, porque
+ * o navegador só mostra a resposta 413 se conseguir terminar o envio: o resto que ainda chegar é jogado fora.
+ */
+function readBody(req: IncomingMessage, max: number, tooBig: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length'] ?? max)
+    let room = declared <= max ? declared : max
+    const chunks: Buffer[] = []
+    const over = () => {
+      chunks.length = 0
+      reject(new HttpError(413, tooBig))
+    }
+    if (declared > max) return over()
+    req.on('data', (chunk: Buffer) => ((room -= chunk.length) < 0 ? over() : chunks.push(chunk)))
+    req.on('end', () => resolve(Buffer.concat(chunks)))
+    req.on('error', reject)
+  })
+}
+
+function readUpload(req: IncomingMessage): Promise<Buffer> {
+  // O mesmo cuidado do "Envie JSON": formulário de outro site só consegue mandar estes três tipos, ou nenhum.
+  const type = req.headers['content-type'] ?? ''
+  if (!type || /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\b/i.test(type)) {
+    throw new HttpError(415, 'Envie o arquivo com Content-Type application/octet-stream.')
+  }
+  return readBody(req, MAX_FILE, TOO_BIG)
+}
+
 async function readJson(req: IncomingMessage, max: number): Promise<Record<string, unknown>> {
   // Exigir JSON também barra formulários de outros sites (CSRF), além do cookie SameSite=Strict.
   if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie JSON.')
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length
-    if (size > max) throw new HttpError(413, 'Conteúdo grande demais.')
-    chunks.push(chunk)
-  }
+  const raw = await readBody(req, max, 'Conteúdo grande demais.')
   let parsed: unknown
   try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+    parsed = JSON.parse(raw.toString('utf8') || '{}')
   } catch {
     throw new HttpError(400, 'JSON inválido.')
   }

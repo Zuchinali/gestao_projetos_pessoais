@@ -4,10 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { inflateSync } from 'node:zlib'
 import { seed } from '../scripts/semear.ts'
 import { createApi } from '../server/api.ts'
 import { openDb } from '../server/db.ts'
-import type { Agenda, Doc, Space, SpaceData } from '../shared/types.ts'
+import type { Agenda, Doc, FileInfo, Space, SpaceData } from '../shared/types.ts'
 
 test('semear cria um banco válido com a distribuição pedida', () => {
   const db = openDb(':memory:')
@@ -97,4 +98,28 @@ test('semear deixa o que a fase de planejar no tempo precisa: repetição, depen
 
   // Banco pequeno: o que não cabe fica de fora, sem erro.
   for (const n of [0, 1, 5, 12, 29]) seed(openDb(':memory:'), { tarefas: n })
+})
+
+test('semear deixa anexos de exemplo no espaço grande: uma imagem que abre na tela e dois textos que só baixam', () => {
+  const db = openDb(':memory:')
+  seed(db, { tarefas: 60 })
+  const api = createApi(db)
+  const get = (path: string, query = '') => api('GET', path, new URLSearchParams(query), {})
+  const [grande, ...outros] = (get('spaces') as Space[]).map((s) => get(`spaces/${s.id}`) as SpaceData)
+  const comAnexo = grande!.tasks.filter((t) => t.files)
+  assert.deepEqual(comAnexo.map((t) => t.files), [2, 1])
+  assert.ok(outros.every((e) => e.tasks.every((t) => t.files === 0)))
+
+  const anexos = comAnexo.flatMap((t) => get('files', `kind=task&id=${t.id}`) as FileInfo[])
+  assert.deepEqual(anexos.map((f) => [f.name, f.type]), [
+    ['esboço da tela.png', 'image/png'],
+    ['anotações da reunião.txt', 'application/octet-stream'],
+    ['lista.txt', 'application/octet-stream'],
+  ])
+  // O PNG é de verdade: 320 x 180, e os pontos comprimidos têm o tamanho que o cabeçalho promete.
+  const { data } = get(`files/${anexos[0]!.id}`) as { data: Uint8Array }
+  const png = Buffer.from(data)
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png.subarray(12, 16).toString(), png.subarray(-8, -4).toString()], [320, 180, 'IHDR', 'IEND'])
+  const idat = png.indexOf('IDAT')
+  assert.equal(inflateSync(png.subarray(idat + 4, idat + 4 + png.readUInt32BE(idat - 4))).length, 321 * 180)
 })

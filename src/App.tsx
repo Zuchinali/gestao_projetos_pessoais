@@ -6,9 +6,10 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import type { Space, SpaceData } from '../shared/types.ts'
-import { getNet, login, logout, read, useNet } from './api.ts'
+import { getNet, leaveLater, login, logout, read, useNet } from './api.ts'
 import { today } from './dates.ts'
 import { filterTasks, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
+import { watchVersion } from './pwa.ts'
 import { useAgendaCount } from './reminders.ts'
 import { closeItem, go, href, TABS, useRoute, type Page, type Route, type Tab } from './router.ts'
 import { useAgenda, useSpaces, useSpaceStore, useTrash, type SpaceStore, type TaskViewProps } from './store.ts'
@@ -39,6 +40,38 @@ const LAST_SPACE = 'ultimo-espaco'
 /** A aba em que cada espaço foi deixado: é nela que ele abre de novo. */
 const LAST_TAB = 'aba:'
 const lastTab = (spaceId: number) => TABS.find((t) => t === recall(LAST_TAB + spaceId))
+
+// Uma vez por página, e por isso fora dos componentes. O aviso fica até ser dispensado e não recarrega sozinho: quem
+// decide a hora é a pessoa (o que foi digitado e ainda não saiu continua guardado no aparelho).
+watchVersion(() =>
+  toast('Nova versão disponível', 'info', { sticky: true, action: { label: 'Recarregar', run: () => location.reload() } }),
+)
+
+/**
+ * O botão "Sair". Com conexão, sai. Sem ela o servidor não tem como encerrar a sessão, e antes "Sair" não respondia:
+ * agora pergunta, dizendo o que acontece de verdade (leaveLater, em api.ts) e quantas alterações ainda estão na fila.
+ */
+async function signOut() {
+  if (await logout()) return
+  // A sessão venceu enquanto esperava: a tela de senha já está na frente, e a pergunta não abre por cima dela.
+  if (getNet().locked) return
+  const n = getNet().pending
+  const ok = await confirmDialog({
+    title: 'Sair sem conexão?',
+    message:
+      'O servidor não respondeu, e só ele encerra a sessão deste aparelho. Se você sair agora, a tela de senha entra, o que o app guardou aqui para abrir sem conexão é apagado e a sessão é encerrada quando o app voltar a ter conexão. Para entrar de novo é preciso conexão.',
+    details: n
+      ? [
+          n === 1
+            ? '1 alteração ainda não enviada continua guardada neste aparelho e é enviada quando a conexão voltar.'
+            : `${n} alterações ainda não enviadas continuam guardadas neste aparelho e são enviadas quando a conexão voltar.`,
+        ]
+      : undefined,
+    action: 'Sair mesmo assim',
+    danger: false,
+  })
+  if (ok) leaveLater()
+}
 
 export function App() {
   const { locked } = useNet()
@@ -125,7 +158,8 @@ function Boot() {
 
 function Shell() {
   const route = useRoute()
-  const { spaces, error, reload, create, update, move, remove } = useSpaces()
+  const { spaces, fresh, error, reload, create, update, move, remove } = useSpaces()
+  const { offline } = useNet()
   const [editing, setEditing] = useState<Space | 'new' | null>(null)
   const [drawer, setDrawer] = useState(false)
   /** "Nova tarefa" abre a janela; "Novo doc" (da paleta) cria na hora. Os dois acontecem no SpaceView, que tem a store. */
@@ -145,10 +179,13 @@ function Shell() {
       remember(LAST_SPACE, String(space.id))
       return remember(LAST_TAB + space.id, route.tab)
     }
+    // A lista pode ser só a guardada neste aparelho, que não conhece o espaço criado em outro: o endereço fica como
+    // está até o servidor dizer se ele existe. Sem conexão a resposta não vem, e vale a lista guardada.
+    if (route.spaceId && !fresh && !offline) return
     const last = Number(recall(LAST_SPACE))
     const target = spaces.find((s) => s.id === last) ?? spaces[0]
     go(target ? { spaceId: target.id, tab: lastTab(target.id) } : {}, { replace: true })
-  }, [spaces, space, route.tab, route.page])
+  }, [spaces, space, route.tab, route.page, route.spaceId, fresh, offline])
 
   // Atalhos de uma tecla e o Ctrl+K: o único ouvinte de teclado do app (a lista que a pessoa vê está em views/Shortcuts.tsx).
   // Os de uma tecla não valem com o foco num campo nem com Ctrl, Alt ou Meta; nenhum vale com janela ou menu aberto, nem
@@ -357,7 +394,7 @@ function Shell() {
           <a className="btn btn-ghost" {...pageLink('lixeira')}><Trash2 size={16} /> Lixeira</a>
           <button type="button" className="btn btn-ghost" title="Atalhos de teclado (?)" onClick={() => setHelp(true)}><Keyboard size={16} /> Atalhos</button>
           <a className="btn btn-ghost" href="/api/backup" download={`projetos-${today()}.db`}><Download size={16} /> Baixar backup</a>
-          <button type="button" className="btn btn-ghost" onClick={logout}><LogOut size={16} /> Sair</button>
+          <button type="button" className="btn btn-ghost" onClick={() => void signOut()}><LogOut size={16} /> Sair</button>
         </div>
       </nav>
       <button type="button" className="scrim" aria-label="Fechar menu" onClick={closeDrawer} />
@@ -411,13 +448,14 @@ function Shell() {
             />
           ) : !spaces ? (
             error && <LoadError message={error} retry={reload} />
+          ) : spaces.length === 0 ? (
+            <EmptyState icon={<FolderPlus size={24} />} title="Crie seu primeiro espaço">
+              <p>Um espaço reúne o quadro, o Gantt, os docs e os bookmarks de um projeto ou de uma área da sua vida.</p>
+              <button type="button" className="btn btn-primary" onClick={() => setEditing('new')}><Plus size={16} /> Novo espaço</button>
+            </EmptyState>
           ) : (
-            spaces.length === 0 && (
-              <EmptyState icon={<FolderPlus size={24} />} title="Crie seu primeiro espaço">
-                <p>Um espaço reúne o quadro, o Gantt, os docs e os bookmarks de um projeto ou de uma área da sua vida.</p>
-                <button type="button" className="btn btn-primary" onClick={() => setEditing('new')}><Plus size={16} /> Novo espaço</button>
-              </EmptyState>
-            )
+            // O espaço do endereço não está na lista guardada: até o servidor responder, pode ser um criado em outro aparelho.
+            <Loading />
           )}
         </main>
       </div>

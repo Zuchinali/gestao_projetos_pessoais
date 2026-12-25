@@ -90,6 +90,8 @@ async function typeTask(col: string, title: string) {
   await field.fill(title)
   await field.press('Enter')
   await field.press('Escape')
+  // O Esc devolve o foco ao botão no quadro seguinte da tela: quem focasse um cartão antes disso perderia o foco para o botão.
+  await focused(column(col).getByRole('button', { name: 'Adicionar tarefa' }))
 }
 async function createTask(col: string, title: string) {
   await typeTask(col, title)
@@ -194,11 +196,10 @@ test('HTML e link perigosos num doc ficam inertes na visualização', opts, asyn
   await docText().fill('<img src=x onerror="window.__xss=1">\n\n[x](javascript:window.__xss=1)')
   await page.getByRole('button', { name: 'Visualizar' }).click()
   const preview = page.getByRole('region', { name: 'Visualização' })
-  const img = preview.locator('img')
   const link = preview.locator('a')
-  // A imagem não existe: se o onerror tivesse sobrado, é agora que ele rodaria.
-  await img.evaluate((el: HTMLImageElement) => el.complete || new Promise((r) => el.addEventListener('error', r)))
-  assert.equal(await img.getAttribute('onerror'), null)
+  // A imagem não existe: ela dá lugar à caixa com o texto alternativo. Se o onerror tivesse sobrado, teria rodado antes.
+  await preview.locator('.md-noimg').waitFor()
+  assert.equal(await preview.locator('img, [onerror]').count(), 0)
   assert.equal(await link.getAttribute('href'), null)
   await link.click()
   assert.equal(await page.evaluate('window.__xss'), undefined)
@@ -1210,5 +1211,549 @@ test('lembrete do dia: numa janela nova, com tarefa atrasada, aparece "… · Ve
     assert.equal(await again.evaluate(() => localStorage.getItem('lembrete')), today())
   } finally {
     await p.context().close()
+  }
+})
+
+// Fase 5 da rodada 2 (anexos, instalar e abrir sem conexão). Continuam no espaço "Casa", no quadro. Os cenários que
+// cortam a conexão para recarregar, ou que mexem no relógio, abrem janela própria: a principal nunca fica sem conexão.
+const G = 'Fotografar a parede'
+// PNG de 1x1 de verdade: o servidor decide o tipo pelos primeiros bytes, e a miniatura só carrega se o navegador o decodificar.
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+const TXT = Buffer.from('Parede norte: 3,20 m\nParede sul: 2,85 m\n')
+const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>window.__xss = 1</script></svg>')
+/** A resposta crua do servidor a um GET (cabeçalhos e bytes), lida por fora do navegador. */
+const raw = (path: string) => fetch(`${base}${path}`, { headers: { cookie } })
+const bytes = async (res: Response) => Buffer.from(await res.arrayBuffer())
+const taskFiles = (id: number) => api(`files?kind=task&id=${id}`) as Promise<any[]>
+/** O campo de arquivo (escondido) atrás do botão "Anexar arquivo" do painel. */
+const attachInput = (panel: Locator) => panel.locator('.tp-files input[type=file]')
+const fileNames = (panel: Locator) => panel.locator('.file-row .file-name').allInnerTexts()
+const fileToast = (panel: Locator, text: string) => panel.locator('.toast', { hasText: text }).last()
+const shownImage = (img: Locator) => until(`a imagem carregada em ${img}`, () => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
+const clip = (label: string) => boardCard(G).getByRole('img', { name: label, exact: true })
+async function openPanel(title: string) {
+  await savedCard(title).click()
+  await dialog(title).getByRole('heading', { name: 'Anexos' }).waitFor()
+  return dialog(title)
+}
+
+test('anexos: PNG e .txt pelo botão do painel entram na lista, a imagem com miniatura; o cartão mostra o clipe com 2; o .txt baixa com os mesmos bytes, como download', opts, async () => {
+  await tab('Quadro').click()
+  await createTask('A fazer', G)
+  const { id } = await serverTask(G)
+  const panel = await openPanel(G)
+  await attachInput(panel).setInputFiles([
+    { name: 'parede.png', mimeType: 'image/png', buffer: PNG },
+    { name: 'medidas.txt', mimeType: 'text/plain', buffer: TXT },
+  ])
+  await same('os anexos na lista', () => fileNames(panel), ['parede.png', 'medidas.txt'])
+  const thumb = panel.getByRole('link', { name: 'Abrir parede.png' }).locator('img.file-thumb')
+  await thumb.scrollIntoViewIfNeeded()
+  await shownImage(thumb)
+  // O .txt não tem miniatura: nada que não seja imagem é pedido como imagem. O nome dele baixa o arquivo.
+  assert.equal(await panel.locator('.file-row', { hasText: 'medidas.txt' }).locator('img').count(), 0)
+  assert.equal(await panel.locator('a.tp-file-link', { hasText: 'medidas.txt' }).getAttribute('download'), 'medidas.txt')
+  await closePanel(panel)
+  await clip('2 anexos').waitFor()
+
+  const [png, txt] = await taskFiles(id)
+  assert.deepEqual([png.name, png.type, txt.name, txt.type], ['parede.png', 'image/png', 'medidas.txt', 'application/octet-stream'])
+  assert.equal((await serverTask(G)).files, 2)
+  const download = await raw(`/api/files/${txt.id}`)
+  assert.equal(download.headers.get('content-disposition'), "attachment; filename*=UTF-8''medidas.txt")
+  assert.deepEqual(await bytes(download), TXT)
+  const image = await raw(`/api/files/${png.id}`)
+  assert.match(image.headers.get('content-disposition')!, /^inline;/)
+  assert.deepEqual(await bytes(image), PNG)
+})
+
+test('anexos: SVG com <script> volta do servidor como download que não roda (octet-stream, attachment, CSP sandbox, nosniff); arquivo acima de 10 MB é recusado com aviso na tela e nada é criado', opts, async () => {
+  const { id } = await serverTask(G)
+  const panel = await openPanel(G)
+  await attachInput(panel).setInputFiles({ name: 'planta.svg', mimeType: 'image/svg+xml', buffer: SVG })
+  const row = panel.locator('.file-row', { hasText: 'planta.svg' })
+  await row.waitFor()
+  // Na lista ele é um arquivo qualquer: sem miniatura e sem link de abrir em outra aba.
+  assert.equal(await row.locator('img, a[target]').count(), 0)
+  const svg = (await taskFiles(id)).find((f) => f.name === 'planta.svg')
+  const res = await raw(`/api/files/${svg.id}`)
+  assert.equal(res.headers.get('content-type'), 'application/octet-stream')
+  assert.match(res.headers.get('content-disposition')!, /^attachment;/)
+  assert.match(res.headers.get('content-security-policy')!, /\bsandbox\b/)
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+  assert.deepEqual(await bytes(res), SVG)
+
+  // Um byte acima do limite. Nenhum envio sai do navegador.
+  const sent: string[] = []
+  const watch = (r: { method(): string; url(): string }) => void (r.method() === 'POST' && r.url().includes('/api/files') && sent.push(r.url()))
+  page.on('request', watch)
+  await attachInput(panel).setInputFiles({ name: 'grande.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(10 * 1024 * 1024 + 1) })
+  await fileToast(panel, 'O arquivo passa de 10 MB.').waitFor()
+  await panel.locator('.tp-sending p').waitFor({ state: 'detached' })
+  page.off('request', watch)
+  assert.deepEqual(sent, [])
+  assert.deepEqual(await fileNames(panel), ['parede.png', 'medidas.txt', 'planta.svg'])
+  assert.deepEqual((await taskFiles(id)).map((f) => f.name), ['parede.png', 'medidas.txt', 'planta.svg'])
+  await fileToast(panel, 'O arquivo passa de 10 MB.').getByRole('button', { name: 'Dispensar' }).click()
+  await closePanel(panel)
+})
+
+test('anexos: remover não pede confirmação e tira a linha, com o foco no X da vizinha; "Desfazer" a devolve no lugar em que estava', opts, async () => {
+  const { id } = await serverTask(G)
+  const panel = await openPanel(G)
+  await same('os três anexos', () => fileNames(panel), ['parede.png', 'medidas.txt', 'planta.svg'])
+  await saved('DELETE', '/api/files/', () => panel.getByRole('button', { name: 'Remover medidas.txt' }).click())
+  await same('a lista sem o removido', () => fileNames(panel), ['parede.png', 'planta.svg'])
+  await noConfirm()
+  await focused(panel.getByRole('button', { name: 'Remover planta.svg' }))
+  assert.deepEqual((await taskFiles(id)).map((f) => f.name), ['parede.png', 'planta.svg'])
+  await saved('POST', '/restore', () => fileToast(panel, 'Anexo removido').getByRole('button', { name: 'Desfazer' }).click())
+  await same('a linha de volta', () => fileNames(panel), ['parede.png', 'medidas.txt', 'planta.svg'])
+  assert.deepEqual((await taskFiles(id)).map((f) => f.name), ['parede.png', 'medidas.txt', 'planta.svg'])
+  await closePanel(panel)
+  await clip('3 anexos').waitFor()
+})
+
+test('anexos e lixeira: a tarefa excluída e restaurada pela Lixeira volta com os anexos; excluída de vez, o arquivo deixa de existir (404)', opts, async () => {
+  const { id } = await serverTask(G)
+  const [png] = await taskFiles(id)
+  const remove = async () => {
+    await cardMenu(page, G).click()
+    await saved('DELETE', `/api/tasks/${id}`, () => menuItem('Excluir').click())
+    await openTrash()
+    await trashRow(G).waitFor()
+  }
+  await remove()
+  await saved('POST', '/restore', () => page.getByRole('button', { name: `Restaurar: ${G}` }).click())
+  await trashRow(G).waitFor({ state: 'detached' })
+  // "Abrir", no aviso, leva ao painel da tarefa restaurada: os três anexos estão lá, e a imagem ainda carrega.
+  await toastButton('Tarefa restaurada', 'Abrir').click()
+  const panel = dialog(G)
+  await same('os anexos da tarefa restaurada', () => fileNames(panel), ['parede.png', 'medidas.txt', 'planta.svg'])
+  await shownImage(panel.locator('img.file-thumb'))
+  await closePanel(panel)
+  await clip('3 anexos').waitFor()
+  assert.deepEqual(await bytes(await raw(`/api/files/${png.id}`)), PNG)
+
+  await remove()
+  await page.getByRole('button', { name: `Excluir de vez: ${G}` }).click()
+  const confirm = page.getByRole('alertdialog', { name: `Excluir "${G}" de vez?` })
+  await saved('DELETE', '/api/trash/', () => confirm.getByRole('button', { name: 'Excluir de vez' }).click())
+  await trashRow(G).waitFor({ state: 'detached' })
+  const gone = await raw(`/api/files/${png.id}`)
+  assert.equal(gone.status, 404)
+  assert.equal((await gone.json()).error, 'Este anexo não existe mais.')
+  assert.deepEqual(await taskFiles(id), [])
+})
+
+test('doc: o botão "Imagem" põe "![nome](/api/files/N)" no texto e a imagem aparece na leitura; arquivo com nome malicioso não vira link perigoso', opts, async () => {
+  // Um nome que tenta fechar o texto do link e abrir outro, com endereço javascript:.
+  const EVIL = 'a](javascript:window.__xss=1)[b'
+  const imageInput = page.locator('input[type=file][aria-label="Imagem"]')
+  const marks = async () => (await docText().inputValue()).match(/\]\(\/api\/files\/\d+\)/g) ?? []
+  await spaceLink('Casa').click()
+  await tab('Docs').click()
+  const [created] = await saved('POST', '/api/docs', () => page.getByRole('button', { name: 'Novo doc' }).click())
+  const doc = await created.json()
+  await page.getByLabel('Título do doc').fill('Fotos da obra')
+  await docText().click()
+  await imageInput.setInputFiles({ name: 'planta.png', mimeType: 'image/png', buffer: PNG })
+  const first = await until('a imagem no texto', async () => (await docText().inputValue()).match(/^!\[planta\.png\]\((\/api\/files\/\d+)\)$/))
+  assert.deepEqual(await bytes(await raw(first[1]!)), PNG)
+
+  // O cursor vai para o fim, numa linha nova. A segunda imagem entra pelo botão; o .txt, solto sobre o texto.
+  await docText().fill(`${first[0]}\n\n`)
+  await imageInput.setInputFiles({ name: `${EVIL}.png`, mimeType: 'image/png', buffer: PNG })
+  await until('a segunda imagem no texto', async () => (await marks()).length === 2)
+  await docText().press('Enter')
+  await docText().evaluate((el, name) => {
+    const data = new DataTransfer()
+    data.items.add(new File(['oi'], name, { type: 'text/plain' }))
+    el.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+  }, `${EVIL}.txt`)
+  await until('o link do .txt no texto', async () => (await marks()).length === 3)
+  const text = await docText().inputValue()
+  assert.equal(text.includes('Enviando'), false)
+  await until('o doc salvo com os três', async () => (await api(`docs/${doc.id}`)).content === text)
+
+  const mode = (name: string) => page.getByRole('group', { name: 'Modo de exibição' }).getByRole('button', { name })
+  await mode('Visualizar').click()
+  const preview = page.getByRole('region', { name: 'Visualização' })
+  const images = preview.locator('img')
+  await until('as duas imagens na leitura', async () => (await images.count()) === 2)
+  for (const img of await images.all()) {
+    await shownImage(img)
+    assert.match((await img.getAttribute('src'))!, /^\/api\/files\/\d+$/)
+  }
+  // O nome malicioso é só texto: o alternativo da imagem e o texto do link. O único link é o do anexo, e nada rodou.
+  assert.deepEqual(await images.evaluateAll((list) => list.map((el) => el.getAttribute('alt'))), ['planta.png', `${EVIL}.png`])
+  assert.equal(await preview.locator('.md-noimg').count(), 0)
+  assert.deepEqual(await preview.locator('a').allInnerTexts(), [`${EVIL}.txt`])
+  assert.match((await preview.locator('a').getAttribute('href'))!, /^\/api\/files\/\d+$/)
+  assert.equal(await preview.locator('[href^="javascript" i], [src^="javascript" i]').count(), 0)
+  assert.equal(await page.evaluate('window.__xss'), undefined)
+  await mode('Editar').click()
+})
+
+test('casca: o manifest, os ícones e o sw.js saem com o tipo certo; o service worker fica ativo, guarda a página com o script, o CSS e as fontes, e nada de /api/', opts, async () => {
+  const manifest = await raw('/manifest.webmanifest')
+  assert.equal(manifest.headers.get('content-type'), 'application/manifest+json')
+  const { name, display, start_url, icons } = (await manifest.json()) as any
+  assert.deepEqual([name, display, start_url, icons.length], ['Projetos', 'standalone', '/', 3])
+  for (const { src, sizes } of [...icons, { src: '/icons/apple-touch-icon-180.png', sizes: '180x180' }]) {
+    const res = await raw(src)
+    assert.equal(res.headers.get('content-type'), 'image/png', src)
+    const data = await bytes(res)
+    assert.equal(data.subarray(0, 8).toString('latin1'), '\x89PNG\r\n\x1a\n', src)
+    // A largura e a altura estão no começo do arquivo (bloco IHDR).
+    assert.equal(`${data.readUInt32BE(16)}x${data.readUInt32BE(20)}`, sizes, src)
+  }
+  const sw = await raw('/sw.js')
+  assert.match(sw.headers.get('content-type')!, /^text\/javascript/)
+  assert.equal(sw.headers.get('cache-control'), 'no-cache')
+  assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), '/manifest.webmanifest')
+
+  assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.ready).active?.scriptURL), `${base}/sw.js`)
+  await until('o service worker no comando da página', () => page.evaluate(() => navigator.serviceWorker.controller?.state === 'activated'))
+  const kept = await page.evaluate(async () => (await (await caches.open('casca-v1')).keys()).map((r) => new URL(r.url).pathname))
+  const script = await page.evaluate(() => document.querySelector('script[type="module"][src]')!.getAttribute('src')!)
+  for (const path of ['/', script, '/manifest.webmanifest', '/icons/icon-192.png']) assert.ok(kept.includes(path), `falta ${path} em ${kept}`)
+  assert.equal(kept.filter((p) => p.endsWith('.css')).length, 1)
+  assert.equal(kept.filter((p) => p.endsWith('.woff2')).length, 2)
+  assert.deepEqual(kept.filter((p) => p.startsWith('/api/')), [])
+})
+
+/**
+ * Janela própria, com a mesma sessão, depois de uma visita normal ao quadro do espaço "Casa": o service worker está
+ * ativo, e a casca e a leitura do espaço já estão guardadas no aparelho. É o ponto de partida de quem vai ficar sem conexão.
+ */
+async function visited() {
+  const p = await sameSession()
+  p.on('dialog', (d) => void d.accept())
+  const { id } = (await api('spaces'))[0]
+  await p.goto(`${base}/#/e/${id}/quadro`)
+  await p.locator('.bd-card').first().waitFor()
+  await p.evaluate(() => navigator.serviceWorker.ready.then(() => {}))
+  await until('a casca e o espaço guardados no aparelho', () => guarded(p, `/api/spaces/${id}`, '"tasks"'))
+  return p
+}
+/** A leitura de `path` guardada no aparelho tem `text`, e a página da casca também está guardada? */
+const guarded = (p: Page, path: string, text: string) =>
+  p.evaluate(async ([path, text]) => {
+    const reads = (await caches.keys()).find((n) => n.startsWith('leituras:'))
+    const kept = reads && (await (await caches.open(reads)).match(path!))
+    return !!kept && (await kept.text()).includes(text!) && !!(await (await caches.open('casca-v1')).match('/'))
+  }, [path, text])
+/** Derruba o servidor de verdade (toda conexão é fechada ao chegar) ou o traz de volta. */
+let down = false
+server.on('connection', (socket) => void (down && socket.destroy()))
+function serverDown(on: boolean) {
+  down = on
+  if (on) server.closeAllConnections()
+}
+const titlesOf = (p: Page) => p.locator('[aria-roledescription="cartão"]').allInnerTexts()
+const offlineNote = (p: Page, text = 'Sem conexão') => p.locator('.save-state.offline', { hasText: text }).first()
+/** Nem a página nem o service worker alcançam o servidor (o segundo endereço não está guardado: o worker o pediria à rede). */
+const cutOff = async (p: Page) =>
+  assert.deepEqual(await p.evaluate(() => Promise.all(['/api/spaces', '/theme.js?agora'].map((u) => fetch(u).then(() => 'veio', () => 'sem rede')))), ['sem rede', 'sem rede'])
+
+test('abrir sem conexão: depois de uma visita, recarregar sem rede abre o app com o quadro guardado e o aviso "Sem conexão"; um doc nunca aberto neste aparelho diz isso em vez de carregar para sempre, e abre sozinho quando a conexão volta', opts, async () => {
+  const NEVER = 'Lista de compras'
+  const { statuses } = await space()
+  await elsewhere('POST', 'docs', { space_id: statuses[0].space_id, title: NEVER, content: 'Rolo, bandeja e fita.' })
+  const p = await visited()
+  try {
+    const before = await titlesOf(p)
+    assert.ok(before.length > 3)
+    await p.context().setOffline(true)
+    await p.reload()
+    await p.getByRole('heading', { name: 'Casa', level: 1 }).waitFor()
+    await until('os mesmos cartões de antes', async () => (await titlesOf(p)).join('|') === before.join('|'))
+    await offlineNote(p).waitFor()
+    await cutOff(p)
+
+    await p.getByRole('navigation', { name: 'Seções do espaço' }).getByRole('link', { name: 'Docs' }).click()
+    await p.getByRole('navigation', { name: 'Docs' }).getByRole('link', { name: NEVER }).click()
+    await p.getByText('Este doc ainda não foi aberto neste aparelho. Ele aparece quando a conexão voltar.').waitFor()
+    await p.getByRole('button', { name: 'Tentar de novo' }).waitFor()
+    assert.equal(await p.getByText('Carregando…').count(), 0)
+    await p.context().setOffline(false)
+    const article = p.getByRole('article', { name: NEVER })
+    await until('o doc aberto com o texto', () => article.evaluate((el) => `${el.querySelector('textarea')?.value} ${el.textContent}`.includes('Rolo, bandeja e fita.')).catch(() => false))
+    assert.equal(await p.getByText('Este doc ainda não foi aberto neste aparelho.').count(), 0)
+  } finally {
+    await p.context().setOffline(false)
+    await p.context().close()
+  }
+})
+
+test('editar sem conexão e recarregar ainda sem conexão: a edição continua na tela; quando a conexão volta, chega ao servidor', opts, async () => {
+  const WAS = 'Trocar a fita'
+  const NOW = 'Trocar a fita crepe'
+  const { statuses } = await space()
+  const task = await elsewhere('POST', 'tasks', { space_id: statuses[0].space_id, status_id: statuses[0].id, title: WAS })
+  const p = await visited()
+  const shown = (title: string) => p.locator('.bd-card', { hasText: title })
+  // Lido direto do banco: com o servidor derrubado, o teste também não fala com ele.
+  const inDb = () => (db.prepare('SELECT title FROM tasks WHERE id = ?').get(task.id) as { title: string }).title
+  try {
+    // O "sem conexão" do navegador de teste tem um furo: ao recarregar, a página que sai recebe um evento "online"
+    // falso, o app reenvia a fila na hora e o pedido (fetch com keepalive) chega ao servidor. Rede caída de verdade
+    // não entrega nada: por isso o servidor também cai.
+    serverDown(true)
+    await p.context().setOffline(true)
+    await p.getByRole('button', { name: WAS, exact: true }).click()
+    const panel = p.getByRole('dialog', { name: WAS })
+    const field = panel.getByLabel('Título', { exact: true })
+    await field.fill(NOW)
+    await field.press('Enter')
+    await panel.getByText('Sem conexão. Salvo assim que voltar.').waitFor()
+    await panel.getByRole('button', { name: 'Fechar' }).click()
+    // O que a tela mostra é guardado no aparelho por trás: quem recarrega um instante antes de isso terminar não conta.
+    await until('a edição guardada no aparelho', () => guarded(p, `/api/spaces/${task.space_id}`, `"${NOW}"`))
+    await p.reload()
+    await shown(NOW).waitFor()
+    await cutOff(p)
+    assert.equal(await p.getByRole('button', { name: WAS, exact: true }).count(), 0)
+    await offlineNote(p, 'Sem conexão. Salvo assim que voltar.').waitFor()
+    assert.equal(inDb(), WAS)
+  } finally {
+    serverDown(false)
+    await p.context().setOffline(false)
+  }
+  try {
+    await until('o título novo no servidor', () => serverTask(NOW))
+    assert.equal(await serverTask(WAS), undefined)
+    await p.locator('.save-state.offline').waitFor({ state: 'detached' })
+    await shown(NOW).waitFor()
+  } finally {
+    await p.context().close()
+  }
+})
+
+test('nova versão: quando o servidor passa a entregar um HTML que cita outro script principal, aparece "Nova versão disponível" com "Recarregar"; o aviso não some sozinho nem recarrega por conta própria', opts, async () => {
+  const p = await sameSession()
+  try {
+    // Relógio do Playwright: o app olha a versão a cada 60 s, e o teste não espera um minuto.
+    await p.clock.install()
+    await p.goto(base)
+    await p.locator('.bd-card').first().waitFor()
+    // Só depois de o service worker instalar: ele também lê "/", e precisa guardar a página de verdade.
+    await p.evaluate(() => navigator.serviceWorker.ready.then(() => {}))
+    const html = await (await raw('/')).text()
+    const next = html.replace(/\/assets\/index-[\w-]+\.js/, '/assets/index-outraversao.js')
+    assert.notEqual(next, html)
+    const notice = p.locator('.toast', { hasText: 'Nova versão disponível' })
+    // Controle: com o servidor na mesma versão, um minuto passa e nada aparece.
+    const [control] = await Promise.all([p.waitForResponse((r) => r.url() === `${base}/` && r.request().resourceType() === 'fetch'), p.clock.fastForward(61_000)])
+    assert.equal(await control.text(), html)
+    assert.equal(await notice.count(), 0)
+    // Só a olhada do app (fetch) recebe o HTML novo: a navegação e o service worker continuam vendo o servidor de verdade.
+    await p.context().route(`${base}/`, (r) => (r.request().resourceType() === 'fetch' ? r.fulfill({ contentType: 'text/html', body: next }) : r.fallback()))
+    await p.evaluate(() => void ((window as any).__mesmaPagina = true))
+    await p.clock.fastForward(61_000)
+    await notice.getByRole('button', { name: 'Recarregar' }).waitFor()
+    await p.clock.fastForward(300_000)
+    assert.equal(await notice.count(), 1)
+    assert.ok(await notice.isVisible())
+    assert.equal(await p.evaluate(() => (window as any).__mesmaPagina), true)
+    await p.context().unroute(`${base}/`)
+    await Promise.all([p.waitForEvent('load'), notice.getByRole('button', { name: 'Recarregar' }).click()])
+    await p.locator('.bd-card').first().waitFor()
+    assert.equal(await p.evaluate(() => (window as any).__mesmaPagina), undefined)
+    assert.equal(await notice.count(), 0)
+  } finally {
+    await p.context().close()
+  }
+})
+
+test('"Sair" sem conexão pergunta antes de sair; "Cancelar" deixa o app como estava, e a sessão continua valendo', opts, async () => {
+  const p = await visited()
+  try {
+    const before = await titlesOf(p)
+    await p.context().setOffline(true)
+    await p.getByRole('button', { name: 'Sair' }).click()
+    const ask = p.getByRole('alertdialog', { name: 'Sair sem conexão?' })
+    await ask.getByText('Para entrar de novo é preciso conexão.').waitFor()
+    await ask.getByRole('button', { name: 'Sair mesmo assim' }).waitFor()
+    await ask.getByRole('button', { name: 'Cancelar' }).click()
+    await ask.waitFor({ state: 'detached' })
+    assert.equal(await p.getByLabel('Senha').count(), 0)
+    assert.deepEqual(await titlesOf(p), before)
+  } finally {
+    await p.context().setOffline(false)
+    await p.context().close()
+  }
+  assert.ok(Array.isArray(await api('spaces')))
+})
+
+test('mudança feita em outro aparelho aparece na tela quando o foco volta, sem recarregar a página', opts, async () => {
+  const NEW = 'Comprada no celular'
+  await spaceLink('Casa').click()
+  await tab('Quadro').click()
+  await card(B).waitFor()
+  await page.evaluate(() => void ((window as any).__mesmaPagina = true))
+  const { statuses } = await space()
+  await elsewhere('POST', 'tasks', { space_id: statuses[0].space_id, status_id: statuses[0].id, title: NEW })
+  assert.equal(await card(NEW).count(), 0)
+  // A volta do foco relê o que está aberto, no máximo uma vez a cada 5 s: o evento é repetido até valer.
+  await until('a tarefa nova na tela', async () => {
+    await page.evaluate(() => void window.dispatchEvent(new Event('focus')))
+    return card(NEW).count()
+  })
+  assert.equal(await page.evaluate(() => (window as any).__mesmaPagina), true)
+})
+
+// Correções da revisão da fase 5. Cada cenário monta o que precisa: só contam com a sessão e com o espaço "Casa".
+
+test('doc: duas imagens de mesmo nome soltas uma depois da outra, a segunda pronta antes: cada uma fica onde foi solta', opts, async () => {
+  await spaceLink('Casa').click()
+  await tab('Docs').click()
+  const [created] = await saved('POST', '/api/docs', () => page.getByRole('button', { name: 'Novo doc' }).click())
+  const doc = await created.json()
+  await page.getByLabel('Título do doc').fill('Passo a passo')
+  await docText().fill('Passo 1: \nPasso 2: ')
+  /** Solta no ponto `at` do texto uma captura chamada image.png, com `extra` bytes a mais: o tamanho diz qual é qual. */
+  const drop = (at: number, extra: number) =>
+    docText().evaluate((el: HTMLTextAreaElement, [at, png, extra]) => {
+      el.focus()
+      el.setSelectionRange(at, at)
+      const data = new DataTransfer()
+      data.items.add(new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0)), new Uint8Array(extra)], 'image.png', { type: 'image/png' }))
+      el.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+    }, [at, PNG.toString('base64'), extra] as const)
+  // O primeiro envio fica preso no caminho até o segundo terminar.
+  let release = () => {}
+  const held = new Promise<void>((r) => (release = r))
+  let sent = 0
+  const isUpload = (url: URL) => url.pathname === '/api/files'
+  await page.route(isUpload, async (route) => {
+    if (route.request().method() === 'POST' && sent++ === 0) await held
+    await route.continue()
+  })
+  try {
+    await drop('Passo 1: '.length, 0)
+    await until('o marcador do primeiro envio', async () => (await docText().inputValue()).includes('Enviando'))
+    await drop((await docText().inputValue()).length, 1)
+    await until('a segunda imagem pronta, com a primeira ainda subindo', async () => /Enviando[^]*\/api\/files\/\d+/.test(await docText().inputValue()))
+    release()
+    const text = await until('as duas imagens no texto', async () =>
+      (await docText().inputValue()).match(/^Passo 1: !\[image\.png\]\(\/api\/files\/(\d+)\)\nPasso 2: !\[image\.png\]\(\/api\/files\/(\d+)\)$/))
+    const size = Object.fromEntries(((await api(`files?kind=doc&id=${doc.id}`)) as any[]).map((f) => [f.id, f.size]))
+    assert.deepEqual([size[text[1]!], size[text[2]!]], [PNG.length, PNG.length + 1])
+    await until('o doc salvo com as duas', async () => (await api(`docs/${doc.id}`)).content === text[0])
+  } finally {
+    release()
+    await page.unroute(isUpload)
+  }
+})
+
+test('arquivo solto fora de um campo que o aceita não é aberto pelo navegador no lugar do app; texto arrastado e o campo do doc seguem como antes', opts, async () => {
+  await docText().waitFor()
+  /**
+   * Dispara o evento como o navegador faria e diz se o padrão foi cancelado, e que efeitos (dropEffect) foram pedidos.
+   * O navegador só guarda o efeito num arraste de verdade; aqui cada pedido é anotado.
+   */
+  const fire = (selector: string, type: string, file: boolean) =>
+    page.evaluate(([selector, type, file]) => {
+      const data = new DataTransfer()
+      if (file) data.items.add(new File(['oi'], 'solto.txt', { type: 'text/plain' }))
+      else data.setData('text/plain', 'texto arrastado')
+      const asked: string[] = []
+      Object.defineProperty(data, 'dropEffect', { set: (effect: string) => void asked.push(effect) })
+      const e = new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true })
+      document.querySelector(selector)!.dispatchEvent(e)
+      return [e.defaultPrevented ? 'cancelado' : 'padrão', ...asked].join(' ')
+    }, [selector, type, file] as const)
+  // A barra do topo, a barra lateral e a página inteira: nenhuma delas recebe arquivo.
+  for (const selector of ['header.topbar', 'nav[aria-label="Espaços"]', 'body']) {
+    assert.equal(await fire(selector, 'dragover', true), 'cancelado none', selector)
+    assert.equal(await fire(selector, 'drop', true), 'cancelado none', selector)
+    assert.equal(await fire(selector, 'dragover', false), 'padrão', `texto arrastado sobre ${selector}`)
+  }
+  // O texto do doc aceita, e continua dizendo "copiar": quem trata o arquivo não é desmentido pela regra geral.
+  assert.equal(await fire('textarea[aria-label="Texto do doc em Markdown"]', 'dragover', true), 'cancelado copy')
+  await docText().evaluate((el) => delete (el as HTMLElement).dataset.over)
+})
+
+test('link para um espaço criado em outro aparelho abre nele, mesmo com a lista de espaços guardada aqui sem ele; espaço que não existe ainda leva ao último usado, com e sem conexão', opts, async () => {
+  const p = await visited()
+  const novo = await elsewhere('POST', 'spaces', { name: 'Charlie', color: '#2f6fde', icon: '' })
+  const cold = async (hash: string) => {
+    await p.goto('about:blank')
+    await p.goto(`${base}/${hash}`)
+  }
+  // A lista do servidor demora meio segundo: a guardada neste aparelho, que só conhece "Casa", aparece antes.
+  const isList = (url: URL) => url.pathname === '/api/spaces'
+  await p.context().route(isList, async (route) => {
+    await sleep(500)
+    await route.continue().catch(() => {})
+  })
+  try {
+    await cold(`#/e/${novo.id}/gantt`)
+    await p.getByRole('heading', { name: 'Charlie', level: 1 }).waitFor()
+    assert.equal(new URL(p.url()).hash, `#/e/${novo.id}/gantt`)
+
+    await cold('#/e/999999/quadro')
+    await p.waitForURL((url) => url.hash === `#/e/${novo.id}/gantt`)
+    await p.getByRole('heading', { name: 'Charlie', level: 1 }).waitFor()
+
+    // Sem conexão a resposta do servidor não vem: vale a lista guardada, e a tela não fica vazia esperando.
+    await p.context().setOffline(true)
+    await cold('#/e/999999/quadro')
+    await p.waitForURL((url) => url.hash === `#/e/${novo.id}/gantt`)
+    await p.getByRole('heading', { name: 'Charlie', level: 1 }).waitFor()
+  } finally {
+    await p.context().setOffline(false)
+    await p.context().close()
+    await elsewhere('DELETE', `trash/${(await elsewhere('DELETE', `spaces/${novo.id}`)).trash_id}`)
+  }
+})
+
+test('tela Hoje aberta sem conexão no dia seguinte não mostra a agenda de ontem como se fosse a de hoje', opts, async () => {
+  const DUE = 'Vence no dia da visita'
+  const { statuses } = await space()
+  await elsewhere('POST', 'tasks', { space_id: statuses[0].space_id, status_id: statuses[0].id, title: DUE, due_date: today() })
+  const p = await sameSession()
+  try {
+    await p.goto(`${base}/#/hoje`)
+    await todaySection(p, 'Hoje').getByRole('link', { name: DUE }).waitFor()
+    await p.evaluate(() => navigator.serviceWorker.ready.then(() => {}))
+    await until('a agenda de hoje e a casca guardadas no aparelho', () => guarded(p, `/api/agenda?d=${today()}`, DUE))
+
+    // Amanhã, no metrô: o app abre, mas a agenda guardada é a de ontem.
+    await p.clock.setFixedTime(Date.now() + 86_400_000)
+    await p.context().setOffline(true)
+    await p.reload()
+    await p.getByRole('heading', { name: 'Hoje', level: 1 }).waitFor()
+    await p.getByText('sem conexão, tentando de novo').waitFor()
+    assert.equal(await p.getByRole('link', { name: DUE }).count(), 0)
+    assert.equal(await p.locator('.today').count(), 0)
+  } finally {
+    await p.context().setOffline(false)
+    await p.context().close()
+  }
+})
+
+test('anexo já visto não abre pelo endereço depois de sair: o navegador pergunta ao servidor antes de usar o que guardou', opts, async () => {
+  const task = (await space()).tasks[0].id
+  const sent = await fetch(`${base}/api/files?kind=task&id=${task}&name=visto.png`, { method: 'POST', headers: { cookie, 'content-type': 'application/octet-stream' }, body: PNG })
+  const { id } = (await sent.json()) as { id: number }
+  const p = await sameSession()
+  try {
+    const open = async () => {
+      await p.goto('about:blank')
+      return (await p.goto(`${base}/api/files/${id}`))!
+    }
+    assert.equal((await open()).status(), 200)
+    assert.equal((await open()).headers()['content-type'], 'image/png', 'com sessão, a imagem guardada continua valendo')
+    // "Sair" só consegue apagar o cookie; o que o navegador guardou da imagem continua lá.
+    await p.context().clearCookies()
+    const after = await open()
+    assert.equal(after.status(), 401)
+    assert.deepEqual(await after.json(), { error: 'Entre com a sua senha.' })
+  } finally {
+    await p.context().close()
+    await elsewhere('DELETE', `files/${id}`)
   }
 })

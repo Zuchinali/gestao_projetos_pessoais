@@ -121,6 +121,39 @@ export function pasteLink(text: string, start: number, end: number, clip: string
 const isUrl = (s: string) => /^https?:\/\/\S+$/i.test(s.trim()) && URL.canParse(s.trim())
 const linkTarget = (s: string) => s.trim().replaceAll('(', '%28').replaceAll(')', '%29')
 
+/**
+ * Nome de arquivo como texto de link ou de imagem. Com a barra na frente, nada nele abre ou fecha link, imagem, código
+ * ou HTML; quebra de linha vira espaço. "_" e "~" ficam como estão: no máximo mudam o estilo de um pedaço do nome.
+ */
+export const escapeLabel = (name: string) => name.replace(/\s*[\r\n]+\s*/g, ' ').replace(/[\\[\]()<>&`*]/g, '\\$&')
+
+/**
+ * O que fica no texto enquanto o arquivo sobe. Sem endereço, a visualização mostra só a frase (markdown.ts).
+ * `n` distingue os marcadores de envios com o mesmo nome (toda captura de tela colada se chama "image.png").
+ */
+export const uploadMark = (name: string, n = 0) => `![Enviando ${escapeLabel(name)}…${n ? ` ${n}` : ''}]()`
+
+/** O arquivo já enviado: a imagem aparece no texto; qualquer outro tipo vira link. */
+export const fileMark = (name: string, url: string, image: boolean) => `${image ? '!' : ''}[${escapeLabel(name)}](${url})`
+
+/** Os marcadores no lugar da seleção, um por linha, com o cursor depois do último. */
+export function insertMarks(start: number, end: number, marks: string[]): Edit {
+  const insert = marks.join('\n')
+  return { from: start, to: end, insert, start: start + insert.length, end: start + insert.length }
+}
+
+/**
+ * Troca o marcador pelo resultado do envio ('' se falhou). A seleção fica onde estava, só deslocada pela diferença de
+ * tamanho. null = o marcador não está mais no texto (foi apagado enquanto o arquivo subia): nada a fazer.
+ */
+export function swapMark(text: string, start: number, end: number, mark: string, result: string): Edit | null {
+  const from = text.indexOf(mark)
+  if (from < 0) return null
+  const to = from + mark.length
+  const move = (pos: number) => (pos <= from ? pos : pos >= to ? pos + result.length - mark.length : from + result.length)
+  return { from, to, insert: result, start: move(start), end: move(end) }
+}
+
 /** Enter dentro de um item de lista: abre o próximo item, ou encerra a lista se o item está vazio. null = Enter normal. */
 export function continueList(text: string, start: number, end: number): Edit | null {
   if (start !== end) return null

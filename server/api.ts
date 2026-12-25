@@ -3,6 +3,7 @@ import { addDays, fromDay, nextDate, toDay } from '../shared/repeat.ts'
 import { plain } from '../shared/text.ts'
 import type { Agenda, AgendaItem, Repeat, Restored, SearchHit, TrashKind } from '../shared/types.ts'
 import { tx } from './db.ts'
+import { fileName, MAX_FILE, MAX_FILES, sniff, TOO_BIG } from './files.ts'
 
 export class HttpError extends Error {
   status: number
@@ -162,10 +163,49 @@ const VERSION_GAP = 10 * 60_000
 const VERSIONS_KEPT = 50
 const MAX_HITS = 50
 
-/** Apaga de vez o que está na lixeira há mais de 30 dias e diz quantos foram. As versões dos docs moram dentro da entrada e vão junto. */
+/** As tabelas que podem ter anexos, pelo owner_kind. */
+const OWNERS = { task: 'tasks', doc: 'docs' } as const
+const FILE_COLS = 'id, owner_kind, owner_id, name, type, size, created_at'
+const NO_FILE = 'Este anexo não existe mais.'
+/** SQL: o texto da coluna cita o anexo da linha de `files`? O espaço no fim faz valer o endereço que encerra o texto; 1 não casa com 12. */
+const cites = (column: string) => `${column} || ' ' GLOB '*/api/files/' || files.id || '[^0-9]*'`
+
+/**
+ * Tira de vez da lixeira as entradas que casam com `where` (escrito sobre a tabela trash, com ?1) e diz quantas foram.
+ * As versões dos docs moram dentro da entrada e vão junto. Os anexos ficaram na tabela deles esperando o dono voltar:
+ * saem agora os da tarefa ou do doc da entrada e os de todas as tarefas e docs de dentro de um espaço.
+ * Fica o anexo que uma tarefa ou um doc vivo ainda cita no texto: a próxima de uma tarefa que repete, a duplicada e a
+ * cópia "(minha versão)" de um doc nascem com os mesmos endereços /api/files/<id> do original.
+ * Quem chama abre a transação.
+ * ponytail: o anexo poupado fica sem dono para sempre (não conta no limite nem aparece em lista; só é servido pelo id),
+ * e só o texto de itens vivos é olhado, não o de outros itens da lixeira. Se o disco pesar ou isso incomodar, passar o
+ * anexo para quem o cita.
+ * ponytail: lê as entradas que casam mais de uma vez (o JSON de cada uma é aberto pelo SQLite); juntar numa leitura só
+ * se a lixeira passar de centenas de itens grandes.
+ */
+function dropTrash(db: DatabaseSync, where: string, arg: SQLInputValue): number {
+  db.prepare(`
+    DELETE FROM files WHERE (owner_kind, owner_id) IN (
+      SELECT kind, json_extract(payload, '$.row.id') FROM trash WHERE kind IN ('task', 'doc') AND ${where}
+      UNION ALL
+      SELECT 'task', json_extract(j.value, '$.id') FROM trash, json_each(trash.payload, '$.tasks') j WHERE kind = 'space' AND ${where}
+      UNION ALL
+      SELECT 'doc', json_extract(j.value, '$.id') FROM trash, json_each(trash.payload, '$.docs') j WHERE kind = 'space' AND ${where})
+    AND NOT EXISTS (SELECT 1 FROM tasks WHERE ${cites('description')})
+    AND NOT EXISTS (SELECT 1 FROM docs WHERE ${cites('content')})`).run(arg)
+  return Number(db.prepare(`DELETE FROM trash WHERE ${where}`).run(arg).changes)
+}
+
+/**
+ * Apaga de vez o que está na lixeira há mais de 30 dias, com os anexos de cada item, e diz quantos itens foram.
+ * Anexo removido sozinho (o dono continua) também some depois de 30 dias.
+ */
 export function purgeTrash(db: DatabaseSync, now = new Date()): number {
   const limit = new Date(now.getTime() - TRASH_DAYS * 86_400_000).toISOString()
-  return Number(db.prepare('DELETE FROM trash WHERE deleted_at < ?').run(limit).changes)
+  return tx(db, () => {
+    db.prepare('DELETE FROM files WHERE deleted_at < ?').run(limit)
+    return dropTrash(db, 'trash.deleted_at < ?1', limit)
+  })
 }
 
 /** Texto corrido para o trecho da busca: sem a marcação do Markdown. */
@@ -228,7 +268,7 @@ export function createApi(db: DatabaseSync) {
   const get = (table: Table, rowId: number): Row =>
     one(`SELECT * FROM ${table} WHERE id = ?`, rowId) ?? fail(404, 'Este item não existe mais.')
 
-  function insert(table: Table | 'trash' | 'doc_versions', row: Row): number {
+  function insert(table: Table | 'trash' | 'doc_versions' | 'files', row: Row): number {
     const cols = Object.keys(row)
     const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
     return Number(db.prepare(sql).run(...Object.values(row)).lastInsertRowid)
@@ -253,10 +293,25 @@ export function createApi(db: DatabaseSync) {
   let today = ''
 
   const existsIn = db.prepare('SELECT 1 FROM tasks WHERE id = ? AND space_id = ?')
-  /** A tarefa como a tela vê. Em blocked_by só vai quem existe no mesmo espaço: quem está na lixeira continua guardado e volta ao restaurar. */
+  const liveFiles = db.prepare('SELECT count(*) AS n FROM files WHERE owner_kind = ? AND owner_id = ? AND deleted_at IS NULL')
+  const countFiles = (kind: SQLInputValue, ownerId: SQLInputValue) => (liveFiles.get(kind, ownerId) as { n: number }).n
+  /**
+   * Os anexos de um doc que o texto dele ainda cita: só esses contam para o limite. O doc não tem lista de anexos nem
+   * botão de remover, então a imagem tirada do texto ocuparia a vaga para sempre.
+   * ponytail: o que saiu do texto continua guardado (o histórico de versões e as cópias ainda podem citar) e deixa de
+   * ter teto por doc; se o disco pesar, apagar os anexos de doc que nenhum texto vivo nem versão cita.
+   */
+  const citedFiles = db.prepare(
+    `SELECT count(*) AS n FROM files, docs WHERE docs.id = ?1 AND owner_kind = 'doc' AND owner_id = ?1 AND files.deleted_at IS NULL AND ${cites('content')}`,
+  )
+  /**
+   * A tarefa como a tela vê. Em blocked_by só vai quem existe no mesmo espaço: quem está na lixeira continua guardado e
+   * volta ao restaurar. `files` é contado aqui, a não ser que a consulta já tenha trazido (a leitura do espaço traz).
+   */
   function showTask(row: Row): Row {
     const t = present('tasks', row) as Record<string, unknown>
     t.blocked_by = (t.blocked_by as number[]).filter((b) => existsIn.get(b, row.space_id!))
+    t.files ??= countFiles('task', row.id!)
     return t as Row
   }
   const show = (table: Table, row: Row) => (table === 'tasks' ? showTask(row) : present(table, row))
@@ -514,6 +569,29 @@ export function createApi(db: DatabaseSync) {
     return withNext({ trash_id: trashId }, moved ? settle() : [])
   }
 
+  /** Guarda um anexo. O nome é limpo e o tipo sai do conteúdo: nada do que o navegador declarou é aproveitado. */
+  function attach(kind: keyof typeof OWNERS, ownerId: number, name: string, data: unknown) {
+    if (!(data instanceof Uint8Array)) return bad('Envie o arquivo no corpo do pedido.')
+    if (data.length > MAX_FILE) fail(413, TOO_BIG)
+    if (!data.length) bad('Arquivo vazio.')
+    get(OWNERS[kind], ownerId) // quem está na lixeira não existe: 404
+    const used = kind === 'doc' ? (citedFiles.get(ownerId) as { n: number }).n : countFiles(kind, ownerId)
+    if (used >= MAX_FILES) bad(`Limite de ${MAX_FILES} anexos.`)
+    const row = { owner_kind: kind, owner_id: ownerId, name: fileName(name), type: sniff(data), size: data.length, data }
+    return one(`SELECT ${FILE_COLS} FROM files WHERE id = ?`, insert('files', row))
+  }
+
+  /** Desfaz a remoção de um anexo. Repetir não muda nada. */
+  function unremove(fileId: number) {
+    const file = one('SELECT owner_kind, owner_id, deleted_at FROM files WHERE id = ?', fileId) ?? fail(404, NO_FILE)
+    get(OWNERS[file.owner_kind as keyof typeof OWNERS], file.owner_id as number)
+    if (file.deleted_at) {
+      if (countFiles(file.owner_kind, file.owner_id) >= MAX_FILES) bad(`Limite de ${MAX_FILES} anexos.`)
+      db.prepare('UPDATE files SET deleted_at = NULL WHERE id = ?').run(fileId)
+    }
+    return one(`SELECT ${FILE_COLS} FROM files WHERE id = ?`, fileId)
+  }
+
   function trashList() {
     const counts = ['statuses', 'tasks', 'docs', 'bookmarks'].map((t) => `'${t}', json_array_length(t.payload, '$.${t}')`)
     return all(`
@@ -527,6 +605,7 @@ export function createApi(db: DatabaseSync) {
   /**
    * Recoloca a linha com o id de antes, para links e gravações pendentes continuarem valendo. Se ele foi ocupado
    * (só acontece com o banco mexido por fora: o SQLite não reaproveita id), entra com um novo. Devolve o id que ficou.
+   * ponytail: com id novo, os anexos ficam para trás, no id antigo; levar junto se um dia isso acontecer sem mexerem no banco.
    */
   function putBack(table: Table, row: Row): number {
     const { id: old, ...rest } = row
@@ -632,7 +711,12 @@ export function createApi(db: DatabaseSync) {
     get('spaces', spaceId)
     return {
       statuses: all('SELECT * FROM statuses WHERE space_id = ? ORDER BY position, id', spaceId).map((r) => present('statuses', r)),
-      tasks: all('SELECT * FROM tasks WHERE space_id = ? ORDER BY position, id', spaceId).map(showTask),
+      // Os anexos são contados de uma vez para o espaço inteiro, não tarefa por tarefa.
+      tasks: all(`
+        SELECT t.*, COALESCE(f.n, 0) AS files FROM tasks t
+        LEFT JOIN (SELECT owner_id, count(*) AS n FROM files WHERE owner_kind = 'task' AND deleted_at IS NULL GROUP BY owner_id) f
+          ON f.owner_id = t.id
+        WHERE t.space_id = ? ORDER BY t.position, t.id`, spaceId).map(showTask),
       docs: all('SELECT id, space_id, title, updated_at, rev FROM docs WHERE space_id = ? ORDER BY updated_at DESC, id DESC', spaceId),
       bookmarks: all('SELECT * FROM bookmarks WHERE space_id = ? ORDER BY id DESC', spaceId),
     }
@@ -653,14 +737,38 @@ export function createApi(db: DatabaseSync) {
         // ou antes de um pedido guardado sem conexão ser reenviado) nunca foi visto, e fica.
         const until = query.get('until') ?? ''
         if (!/^\d{1,15}$/.test(until)) bad('Diga até qual item esvaziar a lixeira.')
-        db.prepare('DELETE FROM trash WHERE id <= ?').run(Number(until))
+        dropTrash(db, 'trash.id <= ?1', Number(until))
         return null
       }
       if (is('DELETE', 2)) {
-        if (!db.prepare('DELETE FROM trash WHERE id = ?').run(num(rawId)).changes) fail(404, 'Este item não está mais na lixeira.')
+        if (!dropTrash(db, 'trash.id = ?1', num(rawId))) fail(404, 'Este item não está mais na lixeira.')
         return null
       }
       if (is('POST', 3) && action === 'restore') return restore(num(rawId))
+      fail(404, 'Rota não encontrada.')
+    }
+    if (table === 'files') {
+      if (parts.length === 1) {
+        const kind = query.get('kind') ?? ''
+        const owner = query.get('id') ?? ''
+        // O id pode ser negativo: é o provisório de uma tarefa que a tela ainda não terminou de criar, e não tem anexos.
+        if (!Object.hasOwn(OWNERS, kind) || !/^-?\d{1,15}$/.test(owner)) bad('Diga de qual tarefa ou doc é o anexo.')
+        if (method === 'GET') {
+          return all(`SELECT ${FILE_COLS} FROM files WHERE owner_kind = ? AND owner_id = ? AND deleted_at IS NULL ORDER BY id`, kind, Number(owner))
+        }
+        // app.ts lê o corpo bruto e entrega em body.data.
+        if (method === 'POST') return attach(kind as keyof typeof OWNERS, Number(owner), query.get('name') ?? '', body.data)
+        fail(405, 'Método não permitido.')
+      }
+      const fileId = num(rawId)
+      // Os bytes: app.ts responde com sendFile em vez de JSON.
+      if (is('GET', 2)) return one('SELECT id, created_at, name, type, data FROM files WHERE id = ? AND deleted_at IS NULL', fileId) ?? fail(404, NO_FILE)
+      // Remover tem volta: só marca. Some de vez na limpeza de 30 dias, ou quando o dono sai da lixeira de vez.
+      if (is('DELETE', 2)) {
+        const gone = db.prepare('UPDATE files SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(new Date().toISOString(), fileId)
+        return gone.changes ? null : fail(404, NO_FILE)
+      }
+      if (is('POST', 3) && action === 'restore') return unremove(fileId)
       fail(404, 'Rota não encontrada.')
     }
     if (table === 'docs' && action === 'versions') {

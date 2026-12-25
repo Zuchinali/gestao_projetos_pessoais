@@ -95,6 +95,25 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE tasks ADD COLUMN repeat TEXT NOT NULL DEFAULT '';
   ALTER TABLE tasks ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]';
   `,
+  // Anexos de tarefas e docs. Sem chave estrangeira: o dono pode estar na lixeira, e o anexo espera por ele lá.
+  // AUTOINCREMENT: o id nunca é reaproveitado, porque o texto de uma tarefa ou de um doc pode continuar citando
+  // /api/files/<id> depois de o anexo ser apagado, e não pode passar a mostrar outro arquivo.
+  // O conteúdo é a última coluna: assim o SQLite lê as outras sem percorrer o arquivo inteiro.
+  // O índice leva deleted_at para a contagem por tarefa sair só dele.
+  `
+  CREATE TABLE files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_kind TEXT NOT NULL CHECK (owner_kind IN ('task', 'doc')),
+    owner_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    deleted_at TEXT,
+    data BLOB NOT NULL
+  ) STRICT;
+  CREATE INDEX files_owner ON files(owner_kind, owner_id, deleted_at);
+  `,
 ]
 
 export const SCHEMA_VERSION = MIGRATIONS.length

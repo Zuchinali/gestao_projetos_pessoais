@@ -11,7 +11,7 @@ const statuses: Status[] = [
 let nextId = 0
 const tarefa = (patch: Partial<Task>): Task => ({
   id: ++nextId, space_id: 1, status_id: 1, title: 'Tarefa', description: '', priority: 0, start_date: null, due_date: null,
-  tags: [], subtasks: [], position: nextId, created_at: '2026-12-24T12:00:00.000Z', done_at: null, repeat: '', blocked_by: [], ...patch,
+  tags: [], subtasks: [], position: nextId, created_at: '2026-12-24T12:00:00.000Z', done_at: null, repeat: '', blocked_by: [], files: 0, ...patch,
 })
 const ontem = addDays(today(), -1)
 const tasks = [

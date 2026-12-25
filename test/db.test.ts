@@ -254,3 +254,40 @@ test('migração da repetição e das dependências sobre banco v4 com dados: na
   assert.deepEqual(copias().map(versao), [5])
   assert.deepEqual(tudo(cru(copias()[0])).slice(0, -1), antes.slice(0, -1), 'a cópia de antes tem os mesmos dados')
 })
+
+test('migração dos anexos sobre banco v5 com dados: nada muda, a tabela nova nasce vazia e nunca reaproveita id', (t) => {
+  const { abrir, cru, copias } = temp(t)
+  const v5 = abrir(MIGRATIONS.slice(0, 5))
+  semear(v5)
+  v5.exec(`
+    INSERT INTO tasks (space_id, status_id, title, repeat, blocked_by, due_date) VALUES (1, 1, 'Repete', 'week', '[1]', '2026-03-04');
+    INSERT INTO trash (kind, space_id, title, payload) VALUES ('task', 1, 'Na lixeira', '{"row":{"id":99,"space_id":1,"status_id":1,"title":"Na lixeira"}}');
+    INSERT INTO doc_versions (doc_id, title, content, saved_at) VALUES (1, 'Notas', 'antes', '2026-01-01T00:00:00.000Z');
+    INSERT INTO writes (key, response) VALUES ('k', 'null');
+  `)
+  const tudo = (db: DatabaseSync) =>
+    [...TABELAS, 'trash', 'doc_versions', 'writes'].map((tabela) => db.prepare(`SELECT * FROM ${tabela} ORDER BY id`).all().map((r) => ({ ...r })))
+  const antes = tudo(v5)
+  v5.close()
+
+  const db = abrir(MIGRATIONS.slice(0, 6))
+  assert.equal(pragma(db, 'user_version'), 6)
+  assert.deepEqual(tudo(db), antes, 'tudo como estava')
+  assert.deepEqual(db.prepare('SELECT * FROM files').all(), [])
+  assert.deepEqual(copias().map(versao), [6])
+  assert.deepEqual(tudo(cru(copias()[0])).slice(0, -1), antes.slice(0, -1), 'a cópia de antes tem os mesmos dados')
+
+  const anexar = db.prepare("INSERT INTO files (owner_kind, owner_id, name, type, size, data) VALUES (?, 99, 'a.txt', 'application/octet-stream', 1, x'61')")
+  // Sem chave estrangeira: o dono 99 está na lixeira, e o anexo espera por ele.
+  assert.equal(anexar.run('task').lastInsertRowid, 1)
+  assert.equal(anexar.run('doc').lastInsertRowid, 2)
+  assert.throws(() => anexar.run('space'), /CHECK/)
+  assert.throws(() => db.exec('UPDATE files SET data = NULL'), /NOT NULL/)
+  const [primeiro] = db.prepare('SELECT * FROM files ORDER BY id').all()
+  assert.deepEqual({ ...primeiro, created_at: '' }, {
+    id: 1, owner_kind: 'task', owner_id: 99, name: 'a.txt', type: 'application/octet-stream', size: 1, created_at: '', deleted_at: null, data: new Uint8Array([0x61]),
+  })
+  // Um texto pode continuar citando /api/files/<id>: um id apagado não pode voltar com outro conteúdo.
+  db.exec('DELETE FROM files')
+  assert.equal(anexar.run('task').lastInsertRowid, 3)
+})

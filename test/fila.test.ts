@@ -148,7 +148,7 @@ before(async () => {
   cookie = res.headers.get('set-cookie')!.split(';')[0]!
 })
 // Um teste que falha no meio não deixa gravação guardada para o seguinte.
-beforeEach(() => guardadas().forEach((k) => localStorage.removeItem(k)))
+beforeEach(() => [...guardadas(), 'saindo'].forEach((k) => localStorage.removeItem(k)))
 after(() => {
   mock.timers.reset()
   servidor.close()
@@ -432,4 +432,160 @@ teste('armazenamento cheio liga o aviso até a fila esvaziar, e a gravação val
   assert.equal(api.getNet().full, false)
   assert.deepEqual(await titulos(), ['sem espaço', 'com espaço'])
   assert.equal(pediuPersistencia, 1, 'pede ao navegador para não apagar o que está guardado, uma vez só')
+})
+
+teste('doc reaberto pelo texto guardado, com a gravação de antes ainda na fila: a edição seguinte não vira conflito falso', async () => {
+  const antiga = await abrirAba()
+  const espaco = await novoEspaco()
+  const doc = await espaco.doc()
+  falha = () => 'sem rede'
+  void antiga.write('PATCH', `docs/${doc.id}`, () => ({ content: 'um', rev: doc.rev })).catch(() => {})
+  await ate(() => ouvintes.length > 0)
+
+  // A aba nova retoma a gravação e abre o doc pelo que ficou guardado no aparelho: a tela só conhece a versão de antes
+  // da retomada, e é com ela que salva o que você digita em seguida.
+  const nova = await abrirAba()
+  falha = () => 'sem rede'
+  nova.resumeWrites(() => assert.fail('nada devia ser recusado'))
+  const salva = nova.write<{ rev: number }>('PATCH', `docs/${doc.id}`, () => ({ content: 'um e dois', rev: doc.rev }))
+  await ate(() => ouvintes.length > 0)
+  falha = () => undefined
+  await proximaTentativa()
+
+  assert.equal((await salva).rev, doc.rev + 2)
+  assert.equal((await direto('GET', `docs/${doc.id}`)).content, 'um e dois')
+  assert.deepEqual(guardadas(), [])
+})
+
+const caminhos = () => pedidos.map((p) => `${p.method} ${p.path}`)
+
+teste('sair com conexão: apaga o que o aparelho guardou das leituras e recarrega', async () => {
+  const api = await abrirAba()
+  const idas: string[] = []
+  fingir('location', { assign: (url: string) => void idas.push(url) })
+  api.keepRead('spaces', '[]')
+  assert.equal(await api.lastRead('spaces'), '[]')
+
+  assert.equal(await api.logout(), true)
+  assert.deepEqual(caminhos(), ['POST logout'])
+  assert.equal(await api.lastRead('spaces'), undefined)
+  assert.deepEqual(idas, ['/'])
+})
+
+/** Segura os pedidos que casam com `lento` até `soltar()`, e entrega o prazo de 8 s do "Sair" para o teste vencer na hora que quiser. */
+function redeLenta(lento: (caminho: string) => boolean) {
+  const [fetchDeAntes, relogio] = [globalThis.fetch, globalThis.setTimeout]
+  let soltar = () => {}
+  let vencerPrazo = () => {}
+  globalThis.fetch = async (input, init) => {
+    if (lento(String(input))) await new Promise<void>((r) => (soltar = r))
+    return fetchDeAntes(input, init)
+  }
+  fingir('setTimeout', (f: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    ms === 8000 ? void (vencerPrazo = () => f(...args)) : relogio(f, ms, ...args))
+  const desfazer = () => {
+    globalThis.fetch = fetchDeAntes
+    fingir('setTimeout', relogio)
+  }
+  return { soltar: () => soltar(), vencerPrazo: () => vencerPrazo(), desfazer }
+}
+
+teste('sair desistiu aos 8 s com a fila ainda enviando: o pedido de sair não sai depois, e a sessão continua', async () => {
+  const api = await abrirAba()
+  const { nova, titulos } = await novoEspaco()
+  const idas: string[] = []
+  fingir('location', { assign: (url: string) => void idas.push(url) })
+  const lenta = redeLenta((caminho) => caminho.endsWith('/tasks'))
+  try {
+    const gravada = api.write('POST', 'tasks', () => nova('em rede lenta'))
+    const saiu = api.logout()
+    await new Promise((r) => setImmediate(r))
+    lenta.vencerPrazo()
+    assert.equal(await saiu, false, 'quem chamou pergunta "Sair sem conexão?"')
+
+    // A pessoa escolhe "Cancelar" e continua trabalhando; a gravação lenta enfim termina.
+    lenta.soltar()
+    await gravada
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    assert.deepEqual(await titulos(), ['em rede lenta'])
+    assert.deepEqual(caminhos(), ['POST tasks'], 'nenhum POST logout por trás')
+    assert.deepEqual(idas, [])
+  } finally {
+    lenta.desfazer()
+  }
+})
+
+teste('sair desistiu aos 8 s com o pedido já a caminho: se o servidor encerrou a sessão, a saída termina ali', async () => {
+  const api = await abrirAba()
+  const idas: string[] = []
+  fingir('location', { assign: (url: string) => void idas.push(url) })
+  api.keepRead('spaces', '[]')
+  const lenta = redeLenta((caminho) => caminho.endsWith('/logout'))
+  try {
+    const saiu = api.logout()
+    await new Promise((r) => setImmediate(r))
+    lenta.vencerPrazo()
+    assert.equal(await saiu, false)
+    assert.deepEqual(idas, [])
+
+    lenta.soltar()
+    await ate(() => idas.length > 0)
+    assert.deepEqual(idas, ['/'], 'a tela de senha entra, em vez de a tela ficar aberta com a sessão morta')
+    assert.equal(await api.lastRead('spaces'), undefined)
+  } finally {
+    lenta.desfazer()
+  }
+})
+
+teste('sair sem conexão: nada é descartado; a fila sai quando a conexão volta, e só depois a sessão é encerrada', async () => {
+  const antiga = await abrirAba()
+  const { nova, titulos } = await novoEspaco()
+  falha = () => 'sem rede'
+  void antiga.write('POST', 'tasks', () => nova('feita sem conexão'))
+  await ate(() => ouvintes.length > 0)
+  antiga.keepRead('spaces', '[]')
+
+  assert.equal(await antiga.logout(), false, 'sem conexão não sai sozinho: quem chamou pergunta antes')
+  assert.equal(antiga.getNet().locked, false)
+  assert.equal(antiga.getNet().pending, 1, 'é o número que a pergunta mostra')
+  antiga.leaveLater()
+  assert.equal(antiga.getNet().locked, true, 'a tela de senha entra já')
+  assert.equal(await antiga.lastRead('spaces'), undefined)
+  assert.equal(guardadas().length, 1, 'a gravação continua guardada no aparelho')
+
+  // O app é fechado e reaberto ainda sem conexão: continua na tela de senha, com a fila à espera.
+  const reaberta = await abrirAba()
+  falha = () => 'sem rede'
+  reaberta.resumeWrites(() => assert.fail('nada devia ser recusado'))
+  assert.equal(reaberta.getNet().locked, true)
+  await ate(() => ouvintes.length > 0)
+  assert.deepEqual(await titulos(), [])
+
+  falha = () => undefined
+  await proximaTentativa()
+  await ate(() => localStorage.getItem('saindo') === null)
+  assert.deepEqual(await titulos(), ['feita sem conexão'])
+  assert.deepEqual(caminhos(), ['POST tasks', 'POST tasks', 'POST logout'])
+  assert.equal(reaberta.getNet().locked, true, 'para entrar de novo, a senha')
+  assert.deepEqual(guardadas(), [])
+})
+
+teste('entrar de novo cancela o "sair" pedido sem conexão: a fila sai e a sessão continua', async () => {
+  const api = await abrirAba()
+  const { nova, titulos } = await novoEspaco()
+  falha = () => 'sem rede'
+  void api.write('POST', 'tasks', () => nova('antes de desistir de sair'))
+  await ate(() => ouvintes.length > 0)
+  api.leaveLater()
+  assert.equal(localStorage.getItem('saindo'), '1')
+
+  falha = () => undefined
+  assert.equal(await api.login(SENHA), null)
+  assert.equal(api.getNet().locked, false)
+  assert.equal(localStorage.getItem('saindo'), null)
+  await proximaTentativa()
+  await api.writesIdle()
+  await new Promise((r) => setImmediate(r))
+  assert.deepEqual(await titulos(), ['antes de desistir de sair'])
+  assert.ok(!caminhos().includes('POST logout'))
 })

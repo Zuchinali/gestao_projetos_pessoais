@@ -35,6 +35,21 @@ export type Task = {
   repeat: Repeat
   /** Ids das tarefas do mesmo espaço que bloqueiam esta. Só vêm as que existem: as que estão na lixeira voltam ao restaurar. */
   blocked_by: number[]
+  /** Quantos anexos a tarefa tem (sem os removidos). Só o servidor calcula. */
+  files: number
+}
+
+/** Anexo de uma tarefa ou de um doc. Os bytes ficam em GET /api/files/<id>. */
+export type FileInfo = {
+  id: number
+  owner_kind: 'task' | 'doc'
+  owner_id: number
+  name: string
+  /** O que o servidor reconheceu pelo conteúdo: image/png, image/jpeg, image/gif ou image/webp (abrem na tela); todo o resto é application/octet-stream (só baixa). */
+  type: string
+  /** Em bytes. */
+  size: number
+  created_at: string
 }
 
 /** De quanto em quanto tempo a tarefa repete; '' = não repete. */

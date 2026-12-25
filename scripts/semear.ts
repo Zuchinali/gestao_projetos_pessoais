@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
+import { crc32, deflateSync } from 'node:zlib'
 import { createApi, deviceToday } from '../server/api.ts'
 import { openDb } from '../server/db.ts'
 import { addDays } from '../shared/repeat.ts'
@@ -51,6 +52,28 @@ const TEMAS = [
 ]
 // Domínios reservados (.example): a tela busca o favicon de cada link e a cópia de teste não deve bater em site de verdade.
 const SITES = ['docs.exemplo.example', 'blog.receitas.example', 'noticias.example', 'wiki.estudos.example', 'videos.example']
+
+/** Um PNG de verdade, listrado na diagonal em dois tons de cinza: imagem de exemplo para os anexos. */
+function png(largura: number, altura: number): Buffer {
+  const u32 = (n: number) => {
+    const b = Buffer.alloc(4)
+    b.writeUInt32BE(n)
+    return b
+  }
+  const bloco = (tipo: string, dados: Buffer) => {
+    const corpo = Buffer.concat([Buffer.from(tipo, 'latin1'), dados])
+    return Buffer.concat([u32(dados.length), corpo, u32(crc32(corpo))])
+  }
+  // Um byte por ponto (tons de cinza); cada linha começa com o byte do filtro, 0.
+  const linhas = Buffer.alloc((largura + 1) * altura)
+  for (let y = 0; y < altura; y++) for (let x = 0; x < largura; x++) linhas[y * (largura + 1) + 1 + x] = (x + y) % 24 < 12 ? 0x55 : 0xaa
+  return Buffer.concat([
+    Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'),
+    bloco('IHDR', Buffer.concat([u32(largura), u32(altura), Buffer.from([8, 0, 0, 0, 0])])),
+    bloco('IDAT', deflateSync(linhas)),
+    bloco('IEND', Buffer.alloc(0)),
+  ])
+}
 
 export function seed(db: DatabaseSync, { tarefas = 1000 } = {}) {
   // Gerador congruente linear com semente fixa: o mesmo banco a cada execução (fora as datas, que giram em torno de hoje).
@@ -131,6 +154,13 @@ export function seed(db: DatabaseSync, { tarefas = 1000 } = {}) {
     mudar(e, { blocked_by: [feita] }) // quem bloqueava já foi concluída
     mudar(f, { start_date: dia(9), due_date: dia(12), blocked_by: [b, d] }) // fim da cadeia, com duas na frente
   }
+  // Anexos de exemplo nas duas primeiras tarefas da primeira coluna: uma imagem (abre na tela) e dois textos (só baixam).
+  const anexar = (id: number | undefined, name: string, data: Buffer) =>
+    id !== undefined && api('POST', 'files', new URLSearchParams({ kind: 'task', id: String(id), name }), { data })
+  anexar(abertas[0], 'esboço da tela.png', png(320, 180))
+  anexar(abertas[0], 'anotações da reunião.txt', Buffer.from('Combinado: entregar a primeira versão na sexta.\nFalta confirmar o orçamento.\n'))
+  anexar(abertas[1], 'lista.txt', Buffer.from('- pão\n- café\n- pilhas\n'))
+
   // Só o servidor grava a data de conclusão, e para ele tudo foi concluído agora. Direto no banco, espalha pelos últimos
   // 15 dias: cerca de metade fica dentro de "concluídas na semana".
   db.exec(`UPDATE tasks SET done_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (id % 15) || ' days', '-' || (id % 7) || ' hours')

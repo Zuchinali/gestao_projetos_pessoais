@@ -5,7 +5,7 @@ import { candidates, dependents, startsBefore } from '../src/blockers.ts'
 
 const tarefa = (id: number, patch: Partial<Task> = {}): Task => ({
   id, space_id: 1, status_id: 1, title: `Tarefa ${id}`, description: '', priority: 0, start_date: null, due_date: null,
-  tags: [], subtasks: [], position: id, created_at: '2026-12-24T12:00:00.000Z', done_at: null, repeat: '', blocked_by: [], ...patch,
+  tags: [], subtasks: [], position: id, created_at: '2026-12-24T12:00:00.000Z', done_at: null, repeat: '', blocked_by: [], files: 0, ...patch,
 })
 const ids = (list: Task[]) => list.map((t) => t.id)
 

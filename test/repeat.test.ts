@@ -155,7 +155,7 @@ test('concluir por qualquer caminho cria exatamente uma próxima, com os campos 
     const { id, created_at, ...campos } = proxima
     assert.deepEqual(campos, {
       space_id: destino.id, status_id: destino.colunas[0], position: 1, done_at: null,
-      title: corpo.title, description: corpo.description, priority: 3, tags: corpo.tags, repeat: 'week', blocked_by: [],
+      title: corpo.title, description: corpo.description, priority: 3, tags: corpo.tags, repeat: 'week', blocked_by: [], files: 0,
       // 10 dias atrasada: a primeira data da série depois de hoje é o prazo + 14, e o início anda os mesmos 14 dias
       start_date: dia(2), due_date: dia(4),
       subtasks: [{ id: 'a', title: 'baixar o boleto', done: false }, { id: 'b', title: 'pagar', done: false }],

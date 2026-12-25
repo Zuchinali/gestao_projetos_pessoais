@@ -9,7 +9,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
-  ArrowLeft, ArrowRight, ArrowUpToLine, CalendarDays, ListChecks, Maximize2, MoreHorizontal, Pencil, Plus, TextAlignStart, Trash2,
+  ArrowLeft, ArrowRight, ArrowUpToLine, CalendarDays, ListChecks, Maximize2, MoreHorizontal, Paperclip, Pencil, Plus, TextAlignStart, Trash2,
 } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import type { Status, Task } from '../../shared/types.ts'
@@ -519,6 +519,7 @@ const CardInfo = memo(function CardInfo({ task, status, blocked, onTag }: {
   const done = subtasks.filter((s) => s.done).length
   const priority = PRIORITIES.find((p) => p.value === task.priority)!.label
   const hasText = task.description.trim() !== ''
+  const attached = task.files === 1 ? '1 anexo' : `${task.files} anexos`
   return (
     <>
       {task.tags.length > 0 && (
@@ -536,7 +537,7 @@ const CardInfo = memo(function CardInfo({ task, status, blocked, onTag }: {
           ))}
         </span>
       )}
-      {(blocked || task.priority > 0 || start || due || subtasks.length > 0 || hasText) && (
+      {(blocked || task.priority > 0 || start || due || subtasks.length > 0 || hasText || task.files > 0) && (
         <span className="bd-meta">
           {blocked && <BlockedBadge />}
           {task.priority > 0 && (
@@ -554,6 +555,8 @@ const CardInfo = memo(function CardInfo({ task, status, blocked, onTag }: {
             <span className="num" title="Subtarefas feitas"><ListChecks size={14} aria-hidden /><span className="sr-only">Subtarefas: </span>{done}/{subtasks.length}</span>
           )}
           {hasText && <span title="Tem descrição"><TextAlignStart size={14} aria-hidden /><span className="sr-only">Tem descrição</span></span>}
+          {/* role="img": sem papel, o leitor de tela ignoraria o rótulo e leria só o número. */}
+          {task.files > 0 && <span className="num" role="img" aria-label={attached} title={attached}><Paperclip size={14} aria-hidden />{task.files}</span>}
         </span>
       )}
     </>

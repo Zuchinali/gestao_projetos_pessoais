@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { marked } from 'marked'
+import { marked, type Tokens } from 'marked'
 import {
-  continueList, fileName, indentList, insertLink, pasteLink, toggleCode, toggleLines, toggleTask, toggleWrap, toUrl,
+  continueList, escapeLabel, fileMark, fileName, indentList, insertLink, insertMarks, pasteLink, swapMark, toggleCode, toggleLines,
+  toggleTask, toggleWrap, toUrl, uploadMark,
   type Edit,
 } from '../src/md-edit.ts'
 
@@ -154,4 +155,72 @@ test('nome de arquivo e endereço', () => {
   for (const s of ['', 'teste', 'duas palavras', 'javascript:alert(1)', 'mailto:a@b.com', 'a@b.com', 'ftp://a.com', 'https://']) {
     assert.equal(toUrl(s), null, s)
   }
+})
+
+// Nomes que tentam fechar o link, abrir outro, virar HTML ou quebrar o parágrafo.
+const NOMES_RUINS = [
+  'a](javascript:alert(1)) [b',
+  'x](https://exemplo.com) ![y',
+  '](/api/files/9)',
+  '[[]]((()))',
+  '<img src=x onerror=alert(1)>',
+  '<script>alert(1)</script>.png',
+  'a`b](c) `d',
+  'fim\\',
+  'duas\nlinhas\r\n\r\n# título.png',
+  '*a* &lt; &amp; "aspas" \'simples\'',
+  'https://exemplo.com/foto.png',
+]
+
+test('nome de arquivo malicioso não vira outro link, outra imagem nem HTML', () => {
+  const lex = (src: string) => marked.lexer(src, { gfm: true, breaks: true })
+  for (const nome of NOMES_RUINS) {
+    for (const [src, tipo, href] of [
+      [fileMark(nome, '/api/files/7', true), 'image', '/api/files/7'],
+      [fileMark(nome, '/api/files/7', false), 'link', '/api/files/7'],
+      [uploadMark(nome), 'image', ''],
+    ] as const) {
+      const blocos = lex(src)
+      assert.equal(blocos.length, 1, src)
+      assert.equal(blocos[0]!.type, 'paragraph', src)
+      const [item, ...resto] = (blocos[0] as Tokens.Paragraph).tokens as (Tokens.Link | Tokens.Image)[]
+      assert.deepEqual([item!.type, item!.href, resto.length], [tipo, href, 0], src)
+      // Dentro do texto do link só há texto: nenhum link, imagem, código ou HTML.
+      for (const dentro of item!.tokens ?? []) assert.match(dentro.type, /^(text|escape)$/, src)
+    }
+  }
+  // O que chega à tela é o nome, letra por letra (a quebra de linha vira espaço).
+  const html = (src: string) => marked.parse(src, { gfm: true, breaks: true, async: false })
+  assert.equal(html(fileMark('<img src=x onerror=alert(1)>', '/api/files/7', false)), '<p><a href="/api/files/7">&lt;img src=x onerror=alert(1)&gt;</a></p>\n')
+  assert.equal(html(fileMark('a](javascript:alert(1)) [b', '/api/files/7', true)), '<p><img src="/api/files/7" alt="a](javascript:alert(1)) [b"></p>\n')
+  assert.equal(escapeLabel('duas\r\n  linhas'), 'duas linhas')
+  // Nome comum fica como é, inclusive com "_", "-" e ponto.
+  assert.equal(fileMark('IMG_2024-12-24 (1).png', '/api/files/3', true), '![IMG_2024-12-24 \\(1\\).png](/api/files/3)')
+  assert.equal(fileMark('ata.pdf', '/api/files/4', false), '[ata.pdf](/api/files/4)')
+  assert.equal(uploadMark('foto.png'), '![Enviando foto.png…]()')
+  assert.equal(uploadMark('foto.png', 12), '![Enviando foto.png… 12]()')
+})
+
+test('arquivo entra no cursor, e o marcador é trocado pelo resultado', () => {
+  const insert = (i: string, marks: string[]) => run(i, (_, s, e) => insertMarks(s, e, marks))
+  assert.equal(insert('antes | depois', ['![Enviando a.png…]()']), 'antes ![Enviando a.png…]()| depois')
+  assert.equal(insert('antes ‹velho› depois', ['M1', 'M2']), 'antes M1\nM2| depois')
+  assert.equal(insert('|', ['M']), 'M|')
+
+  const swap = (i: string, result: string) => run(i, (t, s, e) => swapMark(t, s, e, 'MARCA', result))
+  // O cursor fica onde a pessoa o deixou: antes do marcador não se mexe, depois acompanha a diferença de tamanho.
+  assert.equal(swap('a| MARCA b', '![a.png](/api/files/3)'), 'a| ![a.png](/api/files/3) b')
+  assert.equal(swap('a MARCA b|', '![a.png](/api/files/3)'), 'a ![a.png](/api/files/3) b|')
+  assert.equal(swap('a MARCA|', 'x'), 'a x|')
+  assert.equal(swap('a MAR|CA b', 'xy'), 'a xy| b')
+  assert.equal(swap('‹a MARCA b›', 'xy'), '‹a xy b›')
+  // Envio que falhou: o marcador some.
+  assert.equal(swap('a MARCA| b', ''), 'a | b')
+  // Duas capturas coladas com o mesmo nome, a segunda pronta antes: cada marcador é único (o número do envio), e o
+  // resultado entra no lugar do arquivo dele, não no primeiro marcador que achar. O 1 não se confunde com o 12.
+  const [um, doze] = [uploadMark('image.png', 1), uploadMark('image.png', 12)]
+  assert.equal(run(`Passo 1: ${um}\nPasso 2: ${doze}|`, (t, s, e) => swapMark(t, s, e, doze, 'B')), `Passo 1: ${um}\nPasso 2: B|`)
+  assert.equal(run(`Passo 1: ${doze}\nPasso 2: ${um}|`, (t, s, e) => swapMark(t, s, e, um, 'A')), `Passo 1: ${doze}\nPasso 2: A|`)
+  // Marcador apagado enquanto o arquivo subia: nada muda.
+  assert.equal(swap('a b|', 'x'), null)
 })

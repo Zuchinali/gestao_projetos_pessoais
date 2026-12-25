@@ -1,19 +1,21 @@
-import { ChevronDown, CircleCheck, Flag, MoreHorizontal, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { ChevronDown, CircleCheck, File as FileIcon, Flag, MoreHorizontal, Paperclip, Pencil, Plus, Trash2, X } from 'lucide-react'
 import {
-  useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent,
 } from 'react'
-import type { Priority, Repeat, Subtask, Task } from '../../shared/types.ts'
+import type { FileInfo, Priority, Repeat, Subtask, Task } from '../../shared/types.ts'
+import { useNet } from '../api.ts'
 import { candidates, startsBefore } from '../blockers.ts'
 import { formatDate, isOverdue } from '../dates.ts'
 import { useDraft, type DraftState } from '../draft.ts'
+import { fileUrl, formatSize, isImage, listFiles, removeFile, uploadFile } from '../files.ts'
 import { renderMarkdown } from '../markdown.ts'
 import { mdArea } from '../md-area.ts'
 import { toggleTask } from '../md-edit.ts'
 import { putBack, seen } from '../order.ts'
 import { href, useRoute } from '../router.ts'
 import type { SpaceStore } from '../store.ts'
-import { colorVar, Dialog, IconButton, Menu, PRIORITIES, REPEATS, SaveState, toast } from '../ui.tsx'
+import { announce, colorVar, Dialog, IconButton, Menu, PRIORITIES, REPEATS, SaveState, toast } from '../ui.tsx'
 import { taskActions } from './task-actions.tsx'
 import './TaskPanel.css'
 
@@ -124,6 +126,7 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
   const priority = PRIORITIES.find((p) => p.value === task.priority)!
   // O que tinha o foco quando o painel abriu (veja removeTask).
   const [opener] = useState(() => document.activeElement)
+  const files = useAttachments(task)
 
   // O servidor recusa início depois do prazo: o campo que não foi mexido acompanha, na mesma gravação.
   const setStart = (v: string | null) =>
@@ -144,7 +147,28 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
 
   return (
     <Dialog side hideTitle title={task.title} onClose={onClose}>
-      <div className="tp">
+      {/* Arquivo solto em qualquer ponto do painel vira anexo; o realce é o de .drop-zone (styles.css). */}
+      <div
+        className="tp drop-zone"
+        onDragOver={(e) => {
+          // Só arquivo: texto arrastado segue como sempre. Sobre a descrição em edição o campo já aceitou
+          // (md-area.ts: o arquivo entra no texto), e o realce é o dele.
+          if (task.id < 0 || !e.dataTransfer.types.includes('Files')) return
+          if (e.defaultPrevented) return void delete e.currentTarget.dataset.over
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'copy'
+          e.currentTarget.dataset.over = 'true'
+        }}
+        // Passar de um filho para outro também dispara dragleave: só vale quando o arquivo sai do painel.
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) delete e.currentTarget.dataset.over }}
+        onDrop={(e) => {
+          delete e.currentTarget.dataset.over
+          const dropped = [...e.dataTransfer.files]
+          if (e.defaultPrevented || !dropped.length || task.id < 0) return
+          e.preventDefault()
+          void files.attach(dropped)
+        }}
+      >
         <header className="tp-top">
           <Menu
             label={`Coluna: ${status?.name ?? ''}`}
@@ -196,6 +220,7 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
 
         <Subtasks store={store} task={task} />
         <Dependencies store={store} task={task} />
+        <Attachments task={task} files={files} />
         <Description store={store} task={task} />
 
         <footer className="tp-foot">
@@ -633,6 +658,146 @@ function Dependencies({ store, task }: { store: SpaceStore; task: Task }) {
   )
 }
 
+/**
+ * Os anexos da tarefa: a lista, o que está sendo enviado, e enviar e remover. Fica no painel, e não na seção, porque
+ * soltar um arquivo em qualquer ponto dele (e colar fora de um campo) também anexa.
+ * A contagem `task.files` é relida depois de cada envio, remoção e "Desfazer" (files.ts), venha de onde vier (a
+ * descrição também anexa): quando ela muda, a lista é relida. Enquanto isso a tela já mostra o que fez: a linha
+ * removida some na hora e a enviada entra assim que o servidor responde.
+ * ponytail: cada envio ou remoção relê a lista duas vezes (ao terminar e quando a contagem chega). São respostas
+ * pequenas; se pesar, a store passa a trazer os anexos junto com a tarefa.
+ */
+function useAttachments(task: Task) {
+  const [list, setList] = useState<FileInfo[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [sending, setSending] = useState<File[]>([])
+  const { pending } = useNet()
+  // Um "Desfazer" apertado antes de a remoção sair (sem conexão, ou com ela lenta) vai colado nela: a contagem volta
+  // ao mesmo número sem ter mudado na tela, e só a diferença para a lista daqui diz que falta uma linha. Com gravação
+  // na fila não vale: o servidor ainda não sabe da remoção e devolveria a linha.
+  const behind = pending === 0 && list !== null && list.length !== task.files
+  useEffect(() => {
+    if (task.id < 0) return // tarefa ainda não criada no servidor: não há anexos nem onde guardá-los
+    let live = true
+    listFiles('task', task.id).then(
+      (next) => {
+        if (!live) return
+        setList(next)
+        setFailed(false)
+      },
+      () => { if (live) setFailed(true) },
+    )
+    return () => { live = false }
+  }, [task.id, task.files, behind])
+
+  /** Um após o outro: os avisos de erro (10 MB, sem conexão, limite de 50) são os de uploadFile, e a linha some. */
+  const attach = useCallback(async (files: File[]) => {
+    if (task.id < 0) return
+    setSending((s) => [...s, ...files])
+    for (const file of files) {
+      const info = await uploadFile('task', task.id, file)
+      setSending((s) => s.filter((f) => f !== file))
+      if (!info) continue
+      announce(`${info.name} anexado`)
+      setList((l) => (l && !l.some((f) => f.id === info.id) ? [...l, info] : l))
+    }
+  }, [task.id])
+
+  function remove(info: FileInfo) {
+    setList((l) => l && l.filter((f) => f.id !== info.id))
+    // Recusada pelo servidor (o aviso já saiu): a linha volta para o lugar dela, que é a ordem de chegada.
+    void removeFile(info).then((ok) => {
+      if (!ok) setList((l) => (l && !l.some((f) => f.id === info.id) ? [...l, info].sort((a, b) => a.id - b.id) : l))
+    })
+  }
+
+  // Colar um arquivo com o foco fora de um campo de texto anexa. Num campo, não: a descrição cuida do dela (o arquivo
+  // entra no texto) e nos outros colar é só texto. Como em md-area.ts, só vale o que chega sem texto junto (Word e
+  // planilha põem uma imagem do trecho copiado ao lado do texto). Ouvido no documento porque, sem nada focado, o
+  // evento nasce no <body>; com o painel aberto (janela modal) o resto da página está inerte.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const pasted = [...(e.clipboardData?.files ?? [])]
+      if (e.defaultPrevented || !pasted.length || e.clipboardData!.getData('text/plain')) return
+      if (e.target instanceof Element && e.target.closest('input, textarea')) return
+      e.preventDefault()
+      void attach(pasted)
+    }
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [attach])
+
+  return { list, failed, sending, attach, remove }
+}
+
+/**
+ * "$ anexos": imagem com miniatura (abre em outra aba), os outros com ícone; o nome baixa o arquivo. Vazia, só o botão.
+ * ponytail: a miniatura é a imagem inteira (até 10 MB, baixada uma vez: o navegador guarda). Se pesar no celular, o
+ * servidor passa a gerar miniaturas.
+ */
+function Attachments({ task, files }: { task: Task; files: ReturnType<typeof useAttachments> }) {
+  const id = useId()
+  const root = useRef<HTMLElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const { offline } = useNet()
+  const { list, failed, sending } = files
+  if (task.id < 0) return null
+
+  function remove(info: FileInfo, button: HTMLElement) {
+    // A linha vai sumir: o foco passa para o X da vizinha ou, sem vizinha, para o "Anexar arquivo" (como nas dependências).
+    const buttons = [...root.current!.querySelectorAll<HTMLElement>('.file-row .icon-btn')]
+    const i = buttons.indexOf(button)
+    const next = buttons[i + 1] ?? buttons[i - 1] ?? root.current!.querySelector<HTMLElement>('.btn')
+    setTimeout(() => next?.focus())
+    files.remove(info)
+  }
+
+  return (
+    <section ref={root} className="tp-files">
+      <div className="tp-head"><h3 id={id} className="prompt">Anexos</h3></div>
+      {list && list.length > 0 && (
+        <ul className="files" aria-labelledby={id}>
+          {list.map((f) => (
+            <li key={f.id} className="file-row">
+              {isImage(f) ? (
+                <a className="tp-file-open" href={fileUrl(f.id)} target="_blank" rel="noreferrer" aria-label={`Abrir ${f.name}`} title="Abrir em outra aba">
+                  <img className="file-thumb" src={fileUrl(f.id)} alt={f.name} width={40} height={40} loading="lazy" decoding="async" />
+                </a>
+              ) : (
+                <span className="file-thumb" aria-hidden><FileIcon size={18} /></span>
+              )}
+              {/* O link pega o nome e o tamanho: no dedo, um alvo da altura da linha, e não só a do texto. */}
+              <a className="file-main tp-file-link" href={fileUrl(f.id)} download={f.name} title={`Baixar ${f.name}`}>
+                <span className="file-name">{f.name}</span>
+                <span className="file-meta">{formatSize(f.size)}</span>
+              </a>
+              <IconButton label={`Remover ${f.name}`} onClick={(e) => remove(f, e.currentTarget)}><X size={16} /></IconButton>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="tp-sending" aria-live="polite">
+        {sending.map((file, i) => <p key={i}>Enviando {file.name}…</p>)}
+      </div>
+      {offline ? (
+        <p className="tp-file-note">Anexos precisam de conexão.</p>
+      ) : failed && !list && (
+        <p className="tp-file-note" role="status">Não deu para carregar os anexos.</p>
+      )}
+      <button type="button" className="btn" onClick={() => input.current!.click()}><Paperclip size={16} /> Anexar arquivo</button>
+      <input
+        ref={input} type="file" hidden multiple
+        onChange={(e) => {
+          // Copiada antes de limpar o campo: a lista do campo esvazia junto. Limpo, o mesmo arquivo pode ser escolhido de novo.
+          const picked = [...e.target.files!]
+          e.target.value = ''
+          void files.attach(picked)
+        }}
+      />
+    </section>
+  )
+}
+
 function Description({ store, task }: { store: SpaceStore; task: Task }) {
   const draft = useDraft(task.description, async (description, before) => {
     const saved = await store.updateTask(task.id, { description }, { description: before })
@@ -641,6 +806,23 @@ function Description({ store, task }: { store: SpaceStore; task: Task }) {
   })
   const [editing, setEditing] = useState(false)
   const root = useRef<HTMLElement>(null)
+  // Arquivo colado ou solto no campo vira anexo da tarefa e entra no texto (md-area.ts).
+  const owner = { kind: 'task' as const, id: task.id }
+  /**
+   * Envios em andamento no campo. Ele precisa ficar na tela até o último terminar: se saísse no blur, o marcador
+   * "Enviando…" ficaria no texto e o arquivo, guardado sem ser citado. Quem saiu do campo no meio do envio vê a edição
+   * terminar quando ele acaba.
+   */
+  const busy = useRef(0)
+  function hold(el: HTMLTextAreaElement, sent: Promise<void> | undefined) {
+    if (!sent) return
+    busy.current++
+    void sent.then(() => {
+      if (--busy.current || document.activeElement === el) return
+      void draft.flush()
+      setEditing(false)
+    })
+  }
   const html = useMemo(() => (editing ? '' : renderMarkdown(draft.text, { checkable: true })), [editing, draft.text])
 
   useEffect(() => {
@@ -683,9 +865,11 @@ function Description({ store, task }: { store: SpaceStore; task: Task }) {
           onChange={(e) => draft.setText(e.target.value)}
           onBlur={(e) => {
             void draft.flush()
-            if (!leftWindow(e)) setEditing(false)
+            if (!leftWindow(e) && !busy.current) setEditing(false)
           }}
-          onPaste={mdArea.onPaste}
+          onPaste={(e) => hold(e.currentTarget, mdArea.onPaste(e, owner))}
+          onDrop={(e) => hold(e.currentTarget, mdArea.onDrop(e, owner))}
+          onDragOver={(e) => mdArea.onDragOver(e, owner)} onDragLeave={mdArea.onDragLeave}
           onKeyDown={(e) => {
             // As mesmas ajudas do editor de docs: listas, Tab, Ctrl+B / I / K.
             if (e.key !== 'Escape') return mdArea.onKeyDown(e)

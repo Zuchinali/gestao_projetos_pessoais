@@ -86,6 +86,19 @@
 .tp-options { display: grid; gap: 2px; margin: 0; padding: 0 1px; list-style: none; }
 .tp-options .search-title { flex: 1; min-width: 0; }
 
+/*
+  Anexos. A lista e as linhas são as de styles.css (.files, .file-row, .file-thumb); aqui fica o que é só do painel: os
+  dois links da linha (a miniatura abre a imagem, o nome com o tamanho baixa o arquivo) e os recados.
+*/
+.tp-files > .files, .tp-sending > p, .tp-file-note { margin-bottom: 8px; }
+.tp-sending, .tp-file-note { color: var(--ink-dim); font-size: 12px; overflow-wrap: anywhere; }
+.tp-file-open { display: flex; flex: none; border-radius: var(--radius); }
+.tp-file-open > img { transition: border-color var(--ease); }
+/* Pelo menos a altura do alvo de toque; o texto fica no meio. */
+.tp-file-link { align-content: center; min-height: var(--tap); border-radius: var(--radius); text-decoration: none; }
+/* Arquivo arrastado sobre a descrição em edição: o realce é o do campo, igual ao do painel (.drop-zone). */
+.tp-desc-edit > textarea[data-over='true'] { outline: 1px dashed var(--accent); outline-offset: -4px; }
+
 .tp-edit { min-height: 28px; margin-left: auto; padding: 0 8px; font-size: 13px; }
 @media (pointer: coarse) { .tp-edit { min-height: var(--tap); } }
 .tp-desc { margin: 0 -10px; padding: 6px 10px; border-radius: var(--radius); cursor: text; }
@@ -105,7 +118,8 @@
   .tp-tag button:hover { color: var(--accent); }
   .tp-title > textarea:hover:not(:focus) { background: color-mix(in srgb, var(--ink) 5%, transparent); }
   .tp-value .input:hover, .tp-add .input:hover, .tp-dep-add .input:hover { border-color: var(--line); }
-  .tp-dep > a:hover { color: var(--accent); }
+  .tp-dep > a:hover, .tp-file-link:hover > .file-name { color: var(--accent); }
+  .tp-file-open:hover > img { border-color: var(--accent); }
   .tp-subs li:hover, .tp-desc:hover, .tp-desc-empty:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
   /* O X da subtarefa só aparece na linha sob o mouse ou com o foco nele. No toque fica sempre à vista. */
   .tp-subs li:not(:hover) .icon-btn:not(:focus-visible) { opacity: 0; }
@@ -113,7 +127,8 @@
 /* Apertado, no tom de styles.css: verde só em controle pequeno; na linha da subtarefa, o realce neutro; no resto, o traço. */
 .tp-pick-wide:active, .tp-tag button:active { background: var(--pressed); color: var(--accent); }
 .tp-sub-title button:active { background: color-mix(in srgb, var(--ink) 8%, transparent); }
-.tp-dep > a:active { color: var(--accent); }
+.tp-dep > a:active, .tp-file-link:active > .file-name { color: var(--accent); }
+.tp-file-open:active > img { border-color: var(--accent); transition-duration: 0s; }
 .tp-pick:active .tp-status, .tp-desc-empty:active { border-color: var(--accent); transition-duration: 0s; }
 
 /* Em 375 px cabem lado a lado "Em andamento" e "Concluir", e a data e "Atrasada". */

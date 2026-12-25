@@ -314,7 +314,7 @@ export function Menu({ label, trigger, items, className = 'icon-btn', extra, tit
 
 // Avisos e confirmações podem ser chamados de qualquer lugar; <Overlays/> (montado uma vez no App) e cada Dialog os desenham.
 type ToastAction = { label: string; run: () => void }
-type Toast = { id: number; text: string; kind: 'info' | 'error'; action?: ToastAction }
+type Toast = { id: number; text: string; kind: 'info' | 'error'; action?: ToastAction; sticky?: boolean }
 type Confirm = { title: string; message: string; details?: string[]; action: string; danger: boolean; resolve: (ok: boolean) => void }
 let overlays: { toasts: Toast[]; confirm: Confirm | null; said: { id: number; text: string } } =
   { toasts: [], confirm: null, said: { id: 0, text: '' } }
@@ -327,18 +327,19 @@ let toastId = 0
 const dismiss = (id: number) => setOverlays({ toasts: overlays.toasts.filter((t) => t.id !== id) })
 
 /**
- * Aviso no pé da tela. O de erro fica até ser dispensado; os outros somem sozinhos. `action` põe um botão no aviso
- * ("Desfazer"): apertar roda `run` e fecha o aviso.
+ * Aviso no pé da tela. O de erro fica até ser dispensado; os outros somem sozinhos, a não ser com `sticky` ("Nova
+ * versão disponível"). `action` põe um botão no aviso ("Desfazer"): apertar roda `run` e fecha o aviso.
  */
-export function toast(text: string, kind: Toast['kind'] = 'info', { action }: { action?: ToastAction } = {}) {
+export function toast(text: string, kind: Toast['kind'] = 'info', { action, sticky }: { action?: ToastAction; sticky?: boolean } = {}) {
   // Com ação, cada aviso vale por si: dois "Tarefa excluída · Desfazer" seguidos desfazem coisas diferentes.
   if (!action && overlays.toasts.some((t) => t.text === text)) return
   const id = ++toastId
   const shown = overlays.toasts
-  // Cabem três. Sai primeiro o mais antigo dos que somem sozinhos; erro só sai antes da hora se os três forem erros.
-  const out = shown.length < 3 ? null : (shown.find((t) => t.kind !== 'error') ?? shown[0])
-  setOverlays({ toasts: [...shown.filter((t) => t !== out), { id, text, kind, action }] })
-  if (kind === 'error') return
+  // Cabem três. Sai primeiro o mais antigo dos que somem sozinhos; os que ficam até ser dispensados (erro e `sticky`)
+  // só saem antes da hora se os três forem assim.
+  const out = shown.length < 3 ? null : (shown.find((t) => t.kind !== 'error' && !t.sticky) ?? shown[0])
+  setOverlays({ toasts: [...shown.filter((t) => t !== out), { id, text, kind, action, sticky }] })
+  if (kind === 'error' || sticky) return
   // Com o foco ou o mouse num aviso, nenhum some: o foco cairia no começo da página, e o clique, no que está por baixo.
   // (No toque não há mouse parado: o :hover fica preso no último toque.)
   const held = `.toast:focus-within${matchMedia('(hover: hover)').matches ? ', .toast:hover' : ''}`

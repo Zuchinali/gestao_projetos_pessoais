@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Agenda, AgendaItem, Bookmark, Doc, DocMeta, Space, SpaceData, Status, Task, TrashItem, WithNext } from '../shared/types.ts'
 import {
-  ApiError, getNet, pendingWrites, read, refusedText, restoreTrash, resumeWrites, undoDelete, write, writesIdle, type Saved, type Trashed,
+  ApiError, getNet, keepRead, lastRead, patchRead, pendingWrites, read, readOrLast, refusedText, restoreTrash, resumeWrites, undoDelete, write,
+  writesIdle, type Saved, type Trashed,
 } from './api.ts'
-import { formatDate } from './dates.ts'
+import { formatDate, today } from './dates.ts'
 import { moveBefore } from './order.ts'
 import { copyText, toast } from './ui.tsx'
 
@@ -55,7 +56,13 @@ type NewTask = Pick<Task, 'status_id' | 'title'> & Partial<New<Task>>
 export type LocalTask = Task & { pending?: true }
 type Data = Omit<SpaceData, 'tasks'> & { tasks: LocalTask[] }
 
-let tempId = 0
+/**
+ * Os ids provisórios descem a partir de menos-agora, e não de zero: o espaço guardado no aparelho (veja useResource)
+ * pode reabrir com cartões pendentes de outra sessão, e um cartão novo com o mesmo id passaria por um deles. Esses
+ * cartões reabertos são inertes como todo pendente (não abrem, não arrastam, e `real` não os conhece: nenhuma gravação
+ * sai em nome deles); somem quando a fila retomada esvazia e o espaço é relido.
+ */
+let tempId = -Date.now()
 /** Id provisório → id que o servidor deu. */
 const born = new Map<number, number>()
 /**
@@ -72,8 +79,37 @@ const unborn = Promise.resolve(undefined)
 const stamp = (done: boolean | undefined, had: string | null | undefined) => (done ? (had ?? new Date().toISOString()) : null)
 const isDone = (d: Data, statusId: number) => d.statuses.find((s) => s.id === statusId)?.done
 
-/** O `reload` de cada useResource montado (lista de espaços, espaço aberto, Lixeira). */
+/** O `reload` de cada useResource montado (lista de espaços, espaço aberto, Lixeira, Hoje). */
 const reloads = new Set<() => unknown>()
+/** Relê tudo o que está aberto: algo mudou no servidor por fora das stores (item que voltou da lixeira, anexo enviado ou removido). */
+export function reloadAll() {
+  for (const reload of reloads) void reload()
+}
+
+/** O `sync` de cada useResource montado: relê, a não ser que já esteja lendo. */
+const syncs = new Set<() => void>()
+let synced = 0
+/**
+ * Sincronia leve: com a aba visível, com conexão e com a fila parada, tudo o que está aberto é relido, e o que mudou em
+ * outro aparelho aparece (resposta igual à que está na tela não redesenha nada). `gap`: o mínimo, em ms, desde a
+ * última vez; a volta do foco chega por dois eventos e conta uma vez só. Com gravação pendente não relê: a resposta
+ * desfaria na tela o que ainda não foi enviado.
+ */
+function syncAll(gap: number) {
+  if (document.visibilityState !== 'visible' || !navigator.onLine || pendingWrites() > 0 || Date.now() - synced < gap) return
+  synced = Date.now()
+  for (const sync of syncs) sync()
+}
+let watching = false
+/** Liga a sincronia leve, uma vez só para o app inteiro: a cada 60 s e na volta do foco. */
+function watchSync() {
+  if (watching) return
+  watching = true
+  setInterval(syncAll, 60_000, 0)
+  const onFocus = () => syncAll(5000)
+  addEventListener('focus', onFocus)
+  document.addEventListener('visibilitychange', onFocus)
+}
 
 /**
  * O aviso "<label> · Desfazer" de uma exclusão que já está na fila (`deleted` = o que mutate devolveu; veja undoDelete
@@ -87,7 +123,7 @@ function undoable(label: string, deleted: Promise<Trashed | undefined>) {
       run: async () => {
         // O pedido de desfazer só existe nesta aba (veja undoDelete): o aviso não promete mais do que isso.
         if (getNet().offline) toast('Sem conexão: o item volta quando ela voltar. Se o app fechar antes, ele fica na Lixeira.')
-        if (await undoDelete(deleted).catch(refused)) for (const reload of reloads) void reload()
+        if (await undoDelete(deleted).catch(refused)) reloadAll()
       },
     },
   })
@@ -108,18 +144,46 @@ function sayNext(result: unknown): Task[] {
 export const createTaskIn = (spaceId: number, body: NewTask) =>
   write<WithNext<Task>>('POST', 'tasks', () => ({ space_id: spaceId, ...body })).then((task) => (sayNext(task), task), refused)
 
-/** Dados do servidor + mudanças otimistas. Se o servidor recusar algo, avisa e recarrega a verdade. */
+/**
+ * Dados do servidor + mudanças otimistas. Se o servidor recusar algo, avisa e recarrega a verdade.
+ * Abre na hora: a última resposta guardada neste aparelho (api.ts, lastRead) aparece já, e a nova chega por trás; sem
+ * conexão fica a guardada, com o "Sem conexão" de sempre no topo.
+ * O que fica guardado é sempre o que a tela mostra, mudanças otimistas inclusive: quem edita sem conexão, fecha e
+ * reabre encontra as edições (que estão na fila e saem quando a conexão voltar), e não a tela de antes delas.
+ * ponytail: o guardado é o resultado, não a lista do que falta enviar. Uma edição que o servidor recusar ao ser
+ * retomada some da tela na releitura seguinte (o aviso de recusa diz qual foi); e criar espaço, coluna ou doc não é
+ * otimista, então o criado sem conexão só aparece depois de enviado. Para mais do que isso, refazer a tela a partir da
+ * resposta guardada + fila.
+ */
 function useResource<T>(path: string) {
   const [data, setData] = useState<T | null>(null)
   const [missing, setMissing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** O servidor já respondeu: o que a tela mostra não é mais só o que este aparelho tinha guardado. */
+  const [fresh, setFresh] = useState(false)
   const epoch = useRef(0)
-  const loadedAt = useRef(0)
+  /** O que a tela mostra, e o texto (JSON) disso, que é também o que está guardado no aparelho. */
+  const shown = useRef<{ data: T; text: string } | null>(null)
+  const mounted = useRef(false)
+  /** A leitura em andamento, e se alguém pediu outra depois de ela sair. */
+  const flight = useRef<Promise<void> | null>(null)
+  const stale = useRef(false)
 
-  const reload = useCallback(async () => {
+  const show = useCallback(
+    (next: T, text = JSON.stringify(next)) => {
+      shown.current = { data: next, text }
+      // Tela que já saiu (a gravação dela ainda pode responder) não regrava: a que está aberta sabe mais.
+      if (mounted.current) keepRead(path, text)
+      setData(next)
+    },
+    [path],
+  )
+
+  const load = useCallback(async () => {
     for (;;) {
       await writesIdle()
       const before = epoch.current
+      stale.current = false
       let fresh: T
       try {
         fresh = await read<T>(path)
@@ -127,52 +191,77 @@ function useResource<T>(path: string) {
         const message = err instanceof Error ? err.message : 'Não deu para carregar.'
         if (err instanceof ApiError && err.status === 404) setMissing(true)
         // Com dados na tela, basta o aviso. Sem eles a tela ficaria vazia: ela mostra o erro e "Tentar de novo".
-        else if (loadedAt.current) toast(message, 'error')
+        else if (shown.current) toast(message, 'error')
         else setError(message)
         return
       }
-      // Houve gravação enquanto a leitura viajava: esta resposta já nasceu velha.
-      if (pendingWrites() > 0 || epoch.current !== before) continue
-      loadedAt.current = Date.now()
+      // Houve gravação, ou outro pedido de releitura, enquanto a leitura viajava: esta resposta já nasceu velha.
+      if (pendingWrites() > 0 || epoch.current !== before || stale.current) continue
       setError(null)
-      setData(fresh)
+      setFresh(true)
+      const text = JSON.stringify(fresh)
+      // Igual ao que a tela mostra: o estado fica como está e nada redesenha. (Guarda de novo, caso o guardado tenha
+      // sido apagado por uma sessão vencida; se continua lá, keepRead não faz nada.)
+      if (text === shown.current?.text) keepRead(path, text)
+      else show(fresh, text)
       return
     }
-  }, [path])
+  }, [path, show])
+
+  /**
+   * Relê do servidor. Pedida com uma leitura em andamento, entra nela em vez de abrir outra; e, se a resposta já vinha
+   * a caminho (pode ser de antes do que motivou o pedido), essa leitura lê mais uma vez.
+   */
+  const reload = useCallback(() => {
+    stale.current = true
+    return (flight.current ??= load().finally(() => {
+      flight.current = null
+    }))
+  }, [load])
 
   useEffect(() => {
+    mounted.current = true
+    let live = true
+    void lastRead(path).then((text) => {
+      // Só vale se o servidor ainda não respondeu. Texto ilegível é como não ter guardado.
+      if (!live || text === undefined || shown.current) return
+      try {
+        show(JSON.parse(text) as T, text)
+      } catch {
+        // segue esperando a leitura
+      }
+    })
     void reload()
+    const sync = () => void (flight.current ?? reload())
     reloads.add(reload)
-    const onFocus = () => {
-      if (document.visibilityState === 'visible' && Date.now() - loadedAt.current > 5000) void reload()
-    }
-    addEventListener('focus', onFocus)
-    document.addEventListener('visibilitychange', onFocus)
+    syncs.add(sync)
+    watchSync()
     return () => {
+      mounted.current = false
+      live = false
       reloads.delete(reload)
-      removeEventListener('focus', onFocus)
-      document.removeEventListener('visibilitychange', onFocus)
+      syncs.delete(sync)
     }
-  }, [reload])
+  }, [path, reload, show])
 
   const mutate = useCallback(
     async <R>(optimistic: ((d: T) => T) | null, request: () => Promise<R>, commit?: (d: T, r: R) => T): Promise<R | undefined> => {
       epoch.current++
-      if (optimistic) setData((d) => d && optimistic(d))
+      if (optimistic && shown.current) show(optimistic(shown.current.data))
       try {
         const result = await request()
         epoch.current++
-        if (commit) setData((d) => d && commit(d, result))
+        if (commit && shown.current) show(commit(shown.current.data, result))
         return result
       } catch (err) {
         void reload()
         return refused(err)
       }
     },
-    [reload],
+    [reload, show],
   )
 
-  return { data, missing, error, reload, mutate }
+  return { data, missing, error, fresh, reload, mutate }
 }
 
 const patchById = <T extends { id: number }>(list: T[], id: number, patch: Partial<NoInfer<T>>) =>
@@ -182,10 +271,12 @@ const without = <T extends { id: number }>(list: T[], id: number) => list.filter
 export { moveBefore } // o Quadro ainda importa daqui
 
 export function useSpaces() {
-  const { data, error, reload, mutate } = useResource<Space[]>('spaces')
+  const { data, error, fresh, reload, mutate } = useResource<Space[]>('spaces')
   return useMemo(
     () => ({
       spaces: data,
+      /** false enquanto a lista é só a guardada neste aparelho: um espaço criado em outro ainda pode estar a caminho. */
+      fresh,
       /** A lista não carregou e não há o que mostrar: a tela oferece `reload`. */
       error,
       reload,
@@ -199,7 +290,7 @@ export function useSpaces() {
       remove: (id: number) =>
         undoable('Espaço excluído', mutate((d) => without(d, id), () => write<Trashed>('DELETE', `spaces/${id}`))),
     }),
-    [data, error, reload, mutate],
+    [data, error, fresh, reload, mutate],
   )
 }
 
@@ -240,7 +331,9 @@ export async function uncomplete(item: Pick<Task, 'id' | 'space_id' | 'status_id
 
 /** A tela Hoje: as tarefas com prazo de todos os espaços (GET agenda). */
 export function useAgenda() {
-  const { data, error, reload, mutate } = useResource<Agenda>('agenda')
+  // O dia entra no caminho (o servidor ignora) só para a resposta guardada valer por um dia: as listas vêm prontas
+  // do servidor, e a de ontem mostraria as tarefas de ontem como "Hoje" e nenhuma atrasada.
+  const { data, error, reload, mutate } = useResource<Agenda>(`agenda?d=${today()}`)
   return useMemo(
     () => ({
       agenda: data,
@@ -265,7 +358,7 @@ export function useAgenda() {
               if (getNet().offline) toast('Sem conexão: a tarefa volta para a coluna dela quando a conexão voltar.')
               if (!(await done)) return
               await uncomplete(item).catch(refused)
-              for (const reload of reloads) void reload()
+              reloadAll()
             },
           },
         })
@@ -306,7 +399,7 @@ export function useSpaceStore(spaceId: number) {
     const create = async (body: NewTask, afterId?: number) => {
       const id = --tempId
       const draft: LocalTask = {
-        description: '', priority: 0, start_date: null, due_date: null, tags: [], subtasks: [], repeat: '', blocked_by: [], ...body,
+        description: '', priority: 0, start_date: null, due_date: null, tags: [], subtasks: [], repeat: '', blocked_by: [], files: 0, ...body,
         id, space_id: spaceId, position: 0, created_at: new Date().toISOString(), done_at: null, pending: true,
       }
       const saved = await mutate(
@@ -463,11 +556,15 @@ export function useSpaceStore(spaceId: number) {
           },
           setDocMeta,
         ),
-      /** Carrega o conteúdo; a partir daqui esta tela passa a editar essa versão. null = não existe mais. */
+      /**
+       * Carrega o conteúdo; a partir daqui esta tela passa a editar essa versão. null = não existe mais.
+       * Sem conexão, abre o doc como ficou guardado neste aparelho (com o que foi editado aqui e ainda está na fila).
+       * Doc nunca aberto neste aparelho, sem conexão: a promessa fica esperando a conexão, e é por getNet().offline
+       * (useNet) que a tela sabe disso: com cópia guardada, a resposta já teria vindo.
+       */
       loadDoc: async (id: number): Promise<Doc | null> => {
-        await writesIdle()
         try {
-          const doc = await read<Doc>(`docs/${id}`)
+          const doc = await readOrLast<Doc>(`docs/${id}`)
           revs.current.set(id, doc.rev)
           return doc
         } catch (err) {
@@ -479,9 +576,15 @@ export function useSpaceStore(spaceId: number) {
       knownRev: (id: number) => revs.current.get(id),
       /** Em conflito nada é gravado e volta a versão do servidor. Para impor a sua: keepMine(conflict) e salve de novo. */
       saveDoc: async (id: number, patch: { title?: string; content?: string }): Promise<SaveDocResult> => {
+        // A cópia guardada no aparelho acompanha a tela desde já: fechado sem conexão, o doc reabre com este texto (a
+        // gravação dele está na fila), e não com o de antes.
+        // ponytail: a lista de docs só troca o título quando o servidor responde; reaberta sem conexão, ela mostra o
+        // título antigo até a fila sair. Se incomodar, trocar o título na lista aqui também.
+        patchRead(`docs/${id}`, patch)
         try {
           const doc = await write<DocMeta>('PATCH', `docs/${id}`, () => ({ ...patch, rev: revs.current.get(id) }))
           revs.current.set(id, doc.rev)
+          patchRead(`docs/${id}`, doc)
           await mutate((d) => setDocMeta(d, doc), async () => null)
           return { ok: true }
         } catch (err) {
@@ -490,7 +593,11 @@ export function useSpaceStore(spaceId: number) {
           return { ok: false, conflict: null }
         }
       },
-      keepMine: (conflict: DocMeta) => void revs.current.set(conflict.id, conflict.rev),
+      /** A tela passa a partir da versão `conflict` (a do servidor: conflito resolvido, ou versão restaurada do histórico). */
+      keepMine: (conflict: DocMeta) => {
+        revs.current.set(conflict.id, conflict.rev)
+        patchRead(`docs/${conflict.id}`, conflict)
+      },
       removeDoc: (id: number) =>
         undoable('Doc excluído', mutate((d) => ({ ...d, docs: without(d.docs, id) }), () => write<Trashed>('DELETE', `docs/${id}`))),
 

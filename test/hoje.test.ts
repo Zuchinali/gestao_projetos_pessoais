@@ -30,7 +30,7 @@ registerHooks({
 
 const fingir = (nome: string, value: unknown) => Object.defineProperty(globalThis, nome, { value, configurable: true, writable: true })
 let hash = '#/e/1/quadro'
-fingir('location', { get hash() { return hash } })
+fingir('location', { get hash() { return hash }, get href() { return `http://localhost/${hash}` } })
 fingir('history', { pushState: (_: unknown, __: string, url: string) => void (hash = url) })
 fingir('addEventListener', () => {})
 fingir('dispatchEvent', () => true)
@@ -181,18 +181,35 @@ test('outra aba já avisou hoje: a aba aberta desde ontem não repete o aviso ne
   assert.deepEqual([avisos.length, notificacoes.length], [1, 1])
 })
 
-test('no Chrome do Android, que só notifica por service worker, conta como navegador sem notificação', () => {
+test('no Chrome do Android só há notificação com o service worker no comando da página, e ela sai por ele', async (t) => {
   const antes = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!
-  const ua = (userAgent: string) => fingir('navigator', { userAgent })
+  const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
+  const ua = (userAgent: string, serviceWorker?: unknown) => fingir('navigator', { userAgent, ...(serviceWorker ? { serviceWorker } : {}) })
   Notificacao.permission = 'granted'
   try {
     assert.equal(notifyPermission(), 'granted')
-    ua('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36')
+    ua(ANDROID) // http pelo IP de casa: sem service worker, `new Notification` lançaria erro
     assert.equal(notifyPermission(), null)
+    dia(t, 28)
+    remind(2, 1)
+    assert.equal(notificacoes.length, 0, 'sem service worker, no Android fica só o aviso na tela')
     ua('Mozilla/5.0 (Android 14; Mobile; rv:133.0) Gecko/133.0 Firefox/133.0')
     assert.equal(notifyPermission(), 'granted')
     ua('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36')
     assert.equal(notifyPermission(), 'granted')
+
+    const peloWorker: unknown[] = []
+    const registro = {
+      active: {},
+      showNotification: async (titulo: string, { body, tag, data }: { body: string; tag: string; data: { url: string } }) =>
+        void peloWorker.push({ titulo, body, tag, url: data.url }),
+    }
+    ua(ANDROID, { controller: {}, getRegistration: async () => registro })
+    assert.equal(notifyPermission(), 'granted', 'com o service worker, "Ativar avisos" volta a aparecer')
+    remind(2, 1) // a notificação de hoje ainda não saiu
+    await new Promise((r) => setImmediate(r))
+    assert.deepEqual(peloWorker, [{ titulo: 'Projetos', body: '2 atrasadas e 1 para hoje', tag: 'hoje', url: 'http://localhost/#/hoje' }])
+    assert.equal(notificacoes.length, 0, 'e não por `new Notification`')
   } finally {
     Object.defineProperty(globalThis, 'navigator', antes)
   }

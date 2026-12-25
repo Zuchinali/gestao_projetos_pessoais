@@ -11,6 +11,13 @@
     }
     document.documentElement.dataset.theme = escolhido ?? (light.matches ? 'light' : 'dark')
   }
+  // A barra do navegador (e a do app instalado) na cor de fundo do tema em uso, troque quem trocar o data-theme: o
+  // apply daqui ou o botão. As duas cores são o --bg de src/styles.css, escritas aqui porque este script roda antes de
+  // o CSS chegar (test/icones.test.ts confere que continuam iguais).
+  const BG = { light: '#f4f2ea', dark: '#101210' }
+  new MutationObserver(() => {
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', BG[document.documentElement.dataset.theme] ?? BG.dark)
+  }).observe(document.documentElement, { attributeFilter: ['data-theme'] })
   apply()
   light.addEventListener('change', apply)
   addEventListener('storage', apply) // trocou em outra aba

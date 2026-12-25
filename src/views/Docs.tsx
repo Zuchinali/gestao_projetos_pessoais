@@ -1,6 +1,6 @@
 import {
-  ArrowLeft, Bold, Code, Columns2, Copy, Download, Eye, FileText, FileUp, FileX, Heading, History as HistoryIcon, Italic, Link, List,
-  ListTodo, MoreHorizontal, Pencil, Plus, TextQuote, Trash2,
+  ArrowLeft, Bold, CloudOff, Code, Columns2, Copy, Download, Eye, FileText, FileUp, FileX, Heading, History as HistoryIcon, ImagePlus,
+  Italic, Link, List, ListTodo, MoreHorizontal, Pencil, Plus, TextQuote, Trash2,
 } from 'lucide-react'
 import {
   useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
@@ -8,12 +8,12 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import type { Doc, DocMeta } from '../../shared/types.ts'
-import { write } from '../api.ts'
+import { useNet, write } from '../api.ts'
 import { formatDue, today } from '../dates.ts'
 import { useDraft } from '../draft.ts'
 import { plain } from '../filter.ts'
 import { renderMarkdown } from '../markdown.ts'
-import { MD_KEYS, mdArea, runMd, type MdCommand } from '../md-area.ts'
+import { attachFiles, MD_KEYS, mdArea, runMd, type FileOwner, type MdCommand } from '../md-area.ts'
 import { fileName, toggleCode, toggleLines, toggleTask } from '../md-edit.ts'
 import { go, href } from '../router.ts'
 import { copyTitle, type SpaceStore } from '../store.ts'
@@ -182,6 +182,7 @@ function DocPane({ store, id, wide }: { store: SpaceStore; id: number; wide: boo
   const { spaceId } = store
   const loadDoc = useRef(store.loadDoc)
   const listed = store.data.docs.some((d) => d.id === id)
+  const { offline } = useNet()
   useEffect(() => {
     let stale = false
     void loadDoc.current(id).then(async (d) => {
@@ -198,6 +199,21 @@ function DocPane({ store, id, wide }: { store: SpaceStore; id: number; wide: boo
   // Recém-criado e ainda intocado, venha do botão "Novo doc" ou da paleta: abre em Editar, com o título selecionado.
   // Qualquer edição sobe o rev; o doc importado traz o nome do arquivo.
   if (doc) return <Editor store={store} doc={doc} isNew={doc.rev === 1 && !doc.content && doc.title === 'Sem título'} wide={wide} />
+  // Sem conexão e nada veio: este aparelho não tem cópia do doc (com cópia, loadDoc já teria respondido). A leitura
+  // segue esperando a conexão, e o doc abre sozinho quando ela voltar; o botão só tenta na hora.
+  if (doc === undefined && offline) {
+    return (
+      <div className="docs-offline">
+        <EmptyState icon={<CloudOff size={24} />} title="Sem conexão">
+          <p role="status">Este doc ainda não foi aberto neste aparelho. Ele aparece quando a conexão voltar.</p>
+          <div className="docs-empty-actions">
+            <button type="button" className="btn btn-primary" onClick={() => setAttempt(attempt + 1)}>Tentar de novo</button>
+            {!wide && <button type="button" className="btn" onClick={() => go({ spaceId, tab: 'docs' }, { replace: true })}>Ver os docs</button>}
+          </div>
+        </EmptyState>
+      </div>
+    )
+  }
   if (doc === undefined) return <p className="docs-loading" role="status">Carregando…</p>
   return (
     <EmptyState icon={<FileX size={24} />} title={listed ? 'Não deu para abrir este doc' : 'Este doc não existe mais'}>
@@ -428,6 +444,14 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
 
   const titleInput = useRef<HTMLInputElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
+  // Arquivo colado, solto ou escolhido no botão "Imagem" fica guardado neste doc e entra no texto (md-area.ts).
+  const owner: FileOwner = { kind: 'doc', id }
+  const imageInput = useRef<HTMLInputElement>(null)
+  function pickImages(e: ChangeEvent<HTMLInputElement>) {
+    const files = [...(e.target.files ?? [])]
+    e.target.value = '' // permite escolher a mesma imagem de novo
+    if (files.length) void attachFiles(textarea.current!, owner, files)
+  }
   useEffect(() => {
     if (!isNew) return
     titleInput.current!.focus()
@@ -513,6 +537,11 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
               <Icon size={17} />
             </IconButton>
           ))}
+          {/* No celular não dá para colar nem arrastar: a imagem vem da galeria ou da câmera. */}
+          <IconButton label="Imagem" onMouseDown={(e) => e.preventDefault()} onClick={() => imageInput.current!.click()}>
+            <ImagePlus size={17} />
+          </IconButton>
+          <input ref={imageInput} type="file" hidden multiple accept="image/*" aria-label="Imagem" onChange={pickImages} />
         </div>
       )}
 
@@ -535,7 +564,9 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
         {/* Fica montada (só escondida) ao visualizar, para não perder o Ctrl+Z nem a posição. */}
         <textarea
           ref={textarea} className="docs-text" hidden={mode === 'view'} value={content.text}
-          onChange={(e) => content.setText(e.target.value)} onBlur={content.flush} onKeyDown={mdArea.onKeyDown} onPaste={mdArea.onPaste}
+          onChange={(e) => content.setText(e.target.value)} onBlur={content.flush} onKeyDown={mdArea.onKeyDown}
+          onPaste={(e) => void mdArea.onPaste(e, owner)} onDrop={(e) => void mdArea.onDrop(e, owner)}
+          onDragOver={(e) => mdArea.onDragOver(e, owner)} onDragLeave={mdArea.onDragLeave}
           aria-label="Texto do doc em Markdown" placeholder="Escreva em Markdown…"
         />
         {showPreview && (

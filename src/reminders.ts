@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Agenda } from '../shared/types.ts'
 import { read, useNet } from './api.ts'
 import { today } from './dates.ts'
+import { notify } from './pwa.ts'
 import { go, href } from './router.ts'
 import { recall, remember, toast } from './ui.tsx'
 
@@ -11,12 +12,15 @@ export function reminderText(overdue: number, due: number): string {
 }
 
 /**
- * A permissão de notificação do navegador: 'default' = ainda não decidida; null = este navegador não tem notificação.
- * ponytail: o Chrome do Android (e Edge, Samsung, Opera) só notifica por service worker, e `new Notification` lança erro:
- * lá conta como sem notificação e fica só o aviso na tela, até o app ter um (fase 5: registration.showNotification).
+ * A permissão de notificação do navegador: 'default' = ainda não decidida; null = aqui não há como notificar.
+ * O Chrome do Android (e Edge, Samsung, Opera) só notifica por service worker, e `new Notification` lança erro: lá
+ * só conta com o service worker já no comando da página (public/sw.js; notify() em pwa.ts notifica por ele). Sem ele
+ * (http pelo IP de casa, primeira abertura) fica só o aviso na tela.
  */
 export const notifyPermission = (): NotificationPermission | null =>
-  'Notification' in globalThis && !/Android.*Chrome\//.test(navigator.userAgent) ? Notification.permission : null
+  'Notification' in globalThis && (!/Android.*Chrome\//.test(navigator.userAgent) || navigator.serviceWorker?.controller)
+    ? Notification.permission
+    : null
 
 /** Pergunta ao navegador se pode notificar (só vale a partir de um clique) e devolve a resposta. */
 export async function askNotifications(): Promise<NotificationPermission | null> {
@@ -52,16 +56,9 @@ export function remind(overdue: number, due: number) {
     toast(text, 'info', { action: { label: 'Ver', run: () => go({ page: 'hoje' }) } })
   }
   if (notifyPermission() !== 'granted' || !first(NOTIFIED) || !text) return
-  try {
-    // A tag fixa faz a notificação de hoje substituir a de ontem, em vez de empilhar.
-    const note = new Notification('Projetos', { body: text, tag: 'hoje' })
-    note.onclick = () => {
-      window.focus()
-      go({ page: 'hoje' })
-    }
-  } catch {
-    // Navegador que tem a permissão mas recusa criar a notificação: fica só o aviso na tela.
-  }
+  // Pelo service worker, onde há um; o clique abre a tela Hoje. Se o navegador recusar (notify devolve false), fica só
+  // o aviso na tela.
+  void notify(text, href({ page: 'hoje' }))
 }
 
 const GAP = 5000

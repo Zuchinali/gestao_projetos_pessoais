@@ -308,3 +308,140 @@ test('id ocupado: o item volta com id novo, e o que é do espaço acompanha os i
   assert.deepEqual(call('GET', `spaces/${space_id}`).tasks.map((t: any) => t.title), ['dele'], 'o intruso não foi tocado')
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })
+
+/** Anexa pela API, como o servidor faz depois de ler o corpo do envio, e devolve o id do anexo. */
+function anexos(call: ReturnType<typeof banco>['call'], linhas: ReturnType<typeof banco>['linhas']) {
+  const anexar = (kind: 'task' | 'doc', id: number, name: string): number =>
+    call('POST', `files?kind=${kind}&id=${id}&name=${name}`, { data: Buffer.from(name) }).id
+  const guardados = (): string[] => linhas('SELECT name FROM files ORDER BY id').map((f) => f.name)
+  return { anexar, guardados }
+}
+
+test('anexos: lixeira, restauração e coluna excluída não mexem em nenhum; a tarefa volta com os dela', () => {
+  const { call, linhas, espaco } = banco()
+  const { anexar } = anexos(call, linhas)
+  const { id: space_id, colunas } = espaco()
+  const tarefa = call('POST', 'tasks', { space_id, status_id: colunas[0], title: 'com anexos' })
+  const doc = call('POST', 'docs', { space_id, title: 'Notas' })
+  anexar('task', tarefa.id, 't1')
+  const removido = anexar('task', tarefa.id, 't2-removido')
+  anexar('doc', doc.id, 'd1')
+  call('DELETE', `files/${removido}`)
+  const retrato = () => linhas('SELECT id, owner_kind, owner_id, name, type, size, created_at, deleted_at, data FROM files ORDER BY id')
+  const antes = retrato()
+  assert.equal(antes.length, 3)
+  const daTarefa = () => call('GET', `spaces/${space_id}`).tasks.find((t: any) => t.id === tarefa.id).files
+
+  // Coluna excluída: as tarefas mudam de coluna, os anexos seguem com elas.
+  call('DELETE', `statuses/${colunas[0]}?move_to=${colunas[1]}`)
+  assert.deepEqual(retrato(), antes)
+  assert.equal(daTarefa(), 1)
+
+  for (const path of [`tasks/${tarefa.id}`, `docs/${doc.id}`, `spaces/${space_id}`]) {
+    const { trash_id } = call('DELETE', path)
+    assert.deepEqual(retrato(), antes, `${path} na lixeira`)
+    call('POST', `trash/${trash_id}/restore`)
+    assert.deepEqual(retrato(), antes, `${path} de volta`)
+  }
+  assert.equal(daTarefa(), 1)
+  assert.deepEqual(call('GET', `files?kind=task&id=${tarefa.id}`).map((f: any) => f.name), ['t1'])
+  assert.deepEqual(call('GET', `files?kind=doc&id=${doc.id}`).map((f: any) => f.name), ['d1'])
+  // O removido continua podendo voltar.
+  assert.equal(call('POST', `files/${removido}/restore`).name, 't2-removido')
+})
+
+test('anexos: sair da lixeira de vez apaga só os de quem estava dentro (tarefa, doc, espaço inteiro, esvaziar)', () => {
+  const { call, linhas, espaco } = banco()
+  const { anexar, guardados } = anexos(call, linhas)
+  const a = espaco('A')
+  const b = espaco('B')
+  const tarefa = (e: typeof a, title: string) => call('POST', 'tasks', { space_id: e.id, status_id: e.colunas[0], title }).id as number
+  const doc = (e: typeof a, title: string) => call('POST', 'docs', { space_id: e.id, title }).id as number
+  const [t1, t2, t3] = [tarefa(a, 't1'), tarefa(a, 't2'), tarefa(b, 't3')]
+  const [d1, d2, d3] = [doc(a, 'd1'), doc(a, 'd2'), doc(b, 'd3')]
+  assert.deepEqual([t1, t2, t3], [d1, d2, d3], 'tarefas e docs com os mesmos números: o tipo do dono é que separa')
+  anexar('task', t1, 't1-a')
+  call('DELETE', `files/${anexar('task', t1, 't1-removido')}`)
+  anexar('task', t2, 't2-a')
+  anexar('task', t3, 't3-a')
+  anexar('doc', d1, 'd1-a')
+  anexar('doc', d2, 'd2-a')
+  anexar('doc', d3, 'd3-a')
+
+  // Tarefa: vão os dela, inclusive o que já estava removido; o doc de mesmo número fica.
+  call('DELETE', `trash/${call('DELETE', `tasks/${t1}`).trash_id}`)
+  assert.deepEqual(guardados(), ['t2-a', 't3-a', 'd1-a', 'd2-a', 'd3-a'])
+
+  // Doc.
+  call('DELETE', `trash/${call('DELETE', `docs/${d1}`).trash_id}`)
+  assert.deepEqual(guardados(), ['t2-a', 't3-a', 'd2-a', 'd3-a'])
+
+  // Espaço inteiro: os das tarefas e dos docs de dentro. Coluna e bookmark na lixeira não têm anexo e saem sem erro.
+  const coluna = call('POST', 'statuses', { space_id: a.id, name: 'Extra', color: '#64748b' })
+  call('DELETE', `statuses/${coluna.id}`)
+  call('DELETE', `bookmarks/${call('POST', 'bookmarks', { space_id: a.id, url: 'https://exemplo.com', title: 'b' }).id}`)
+  const doEspaco = call('DELETE', `spaces/${b.id}`).trash_id
+  assert.deepEqual(guardados(), ['t2-a', 't3-a', 'd2-a', 'd3-a'], 'na lixeira, tudo guardado')
+  // Esvaziar só até onde a tela viu: o que entrou depois fica, com os anexos.
+  const depois = call('DELETE', `tasks/${t2}`).trash_id
+  call('DELETE', `trash?until=${doEspaco}`)
+  assert.deepEqual(guardados(), ['t2-a', 'd2-a'])
+  assert.deepEqual(call('GET', 'trash').map((i: any) => i.id), [depois])
+
+  // A que ficou na lixeira ainda volta inteira.
+  call('POST', `trash/${depois}/restore`)
+  assert.deepEqual(call('GET', `files?kind=task&id=${t2}`).map((f: any) => f.name), ['t2-a'])
+  assert.equal(call('GET', `spaces/${a.id}`).tasks[0].files, 1)
+})
+
+test('anexos: a limpeza de 30 dias leva os de quem saiu da lixeira e os removidos há mais de 30 dias', () => {
+  const { db, call, linhas, espaco } = banco()
+  const { anexar, guardados } = anexos(call, linhas)
+  const { id: space_id, colunas } = espaco()
+  const agora = new Date('2026-06-15T12:00:00.000Z')
+  const haDias = (dias: number) => new Date(agora.getTime() - dias * DIA).toISOString()
+  const tarefa = (title: string) => call('POST', 'tasks', { space_id, status_id: colunas[0], title }).id as number
+  const [velha, quase, viva] = [tarefa('velha'), tarefa('quase'), tarefa('viva')]
+  anexar('task', velha, 'da velha')
+  anexar('task', quase, 'da quase')
+  anexar('task', viva, 'vivo')
+  const removidos = ['removido há 31 dias', 'removido há 29 dias'].map((name) => anexar('task', viva, name))
+  for (const id of removidos) call('DELETE', `files/${id}`)
+  db.prepare('UPDATE files SET deleted_at = ? WHERE id = ?').run(haDias(31), removidos[0]!)
+  db.prepare('UPDATE files SET deleted_at = ? WHERE id = ?').run(haDias(29), removidos[1]!)
+  const lixo = [velha, quase].map((id) => call('DELETE', `tasks/${id}`).trash_id as number)
+  db.prepare('UPDATE trash SET deleted_at = ? WHERE id = ?').run(haDias(30.01), lixo[0]!)
+  db.prepare('UPDATE trash SET deleted_at = ? WHERE id = ?').run(haDias(29.99), lixo[1]!)
+
+  assert.equal(purgeTrash(db, agora), 1, 'conta os itens da lixeira, como antes')
+  assert.deepEqual(guardados(), ['da quase', 'vivo', 'removido há 29 dias'])
+  assert.equal(purgeTrash(db, agora), 0)
+  assert.equal(call('POST', `files/${removidos[1]}/restore`).name, 'removido há 29 dias')
+  assert.throws(() => call('POST', `files/${removidos[0]}/restore`), erro(404, 'Este anexo não existe mais.'))
+})
+
+test('anexos: o que uma tarefa ou um doc vivo ainda cita no texto fica quando o dono sai da lixeira de vez', () => {
+  const { call, linhas, espaco } = banco()
+  const { anexar, guardados } = anexos(call, linhas)
+  const { id: space_id, colunas } = espaco()
+  const semanal = call('POST', 'tasks', { space_id, status_id: colunas[0], title: 'Conferir', due_date: '2026-06-01', repeat: 'week' })
+  const [citado, noFim, parecido] = ['citado', 'no fim do texto', 'de número parecido'].map((name) => anexar('task', semanal.id, name))
+  anexar('task', semanal.id, 'sem citação')
+  call('PATCH', `tasks/${semanal.id}`, { description: `![check.png](/api/files/${citado}) e [ata](/api/files/${noFim})` })
+
+  // Concluir cria a próxima com a mesma descrição: os endereços são os mesmos, e os anexos continuam sendo só da antiga.
+  const [proxima] = call('POST', `tasks/${semanal.id}/move`, { status_id: colunas[2] }).next
+  assert.match(proxima.description, new RegExp(`/api/files/${citado}\\)`))
+  assert.equal(proxima.files, 0)
+  // A próxima fica só com a imagem; o outro anexo é citado por um doc, no fim do texto; e um número parecido não é citação.
+  call('PATCH', `tasks/${proxima.id}`, { description: `![check.png](/api/files/${citado})` })
+  const doc = call('POST', 'docs', { space_id, title: 'Atas' })
+  call('PATCH', `docs/${doc.id}`, { content: `a ata: /api/files/${noFim}`, rev: doc.rev })
+  call('POST', 'tasks', { space_id, status_id: colunas[0], title: 'outra', description: `/api/files/${parecido}0 e /api/files/9${parecido}` })
+
+  call('DELETE', `trash/${call('DELETE', `tasks/${semanal.id}`).trash_id}`)
+  assert.deepEqual(guardados(), ['citado', 'no fim do texto'])
+  assert.equal(call('GET', `files/${citado}`).name, 'citado', 'a imagem da tarefa atual continua abrindo')
+  assert.equal(call('GET', `files/${noFim}`).name, 'no fim do texto')
+  assert.throws(() => call('GET', `files/${parecido}`), erro(404, 'Este anexo não existe mais.'))
+})
