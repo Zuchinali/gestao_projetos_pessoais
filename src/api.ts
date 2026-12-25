@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { Restored } from '../shared/types.ts'
+import type { Doc, Restored, Space, SpaceData } from '../shared/types.ts'
 import { today } from './dates.ts'
 
 export class ApiError extends Error {
@@ -62,7 +62,11 @@ async function once(method: string, path: string, body?: unknown, key?: string):
     method,
     // X-Today: o "hoje" deste aparelho, lido a cada envio (a gravação retomada da fila leva o dia em que sai, não o
     // em que foi feita). O servidor conta com ele para a agenda e para a próxima data de uma tarefa que repete.
-    headers: { 'X-Today': today(), ...(type && { 'Content-Type': type }), ...(key && { 'Idempotency-Key': key }) },
+    // X-Made: o dia em que foi feita, que a chave traz no começo (newKey). Vale para a repetição contada da conclusão.
+    headers: {
+      'X-Today': today(), ...(type && { 'Content-Type': type }),
+      ...(key && { 'Idempotency-Key': key, 'X-Made': new Date(parseInt(key)).toLocaleDateString('sv') }),
+    },
     body: file ?? payload,
     // Deixa a gravação terminar mesmo se a aba fechar (o navegador limita a 64 KB).
     keepalive: payload !== undefined && payload.length < 20_000,
@@ -174,7 +178,7 @@ export async function lastRead(path: string): Promise<string | undefined> {
  * que não coube no aparelho (`full`): o app reabriria mostrando uma edição que nunca será enviada.
  */
 export function keepRead(path: string, text: string) {
-  if (net.locked || net.full || reads.get(path) === text) return
+  if (left || net.locked || net.full || reads.get(path) === text) return
   reads.set(path, text)
   // Sem espaço ou com o armazenamento bloqueado, vale a memória.
   if (hasDisk) disk = reading().then((cache) => cache.put(`/api/${path}`, new Response(text))).catch(() => {})
@@ -192,6 +196,9 @@ export function forgetReads(): Promise<unknown> {
   if (hasDisk) disk = disk.then(() => wipeReads()).catch(() => {})
   return disk
 }
+
+/** A sessão foi encerrada e a página está para recarregar: nada mais é guardado. */
+let left = false
 
 /** Quantas gravações já entraram na fila: quem lê compara o antes e o depois para saber se a resposta nasceu velha. */
 let enqueued = 0
@@ -212,6 +219,43 @@ export async function readOrLast<T>(path: string): Promise<T> {
   if (text === undefined) return fresh
   fresh.catch(() => {}) // se a guardada sair na frente, o erro da leitura não tem mais quem o receba
   return Promise.race([fresh, until(() => net.offline).then(() => JSON.parse(text) as T)])
+}
+
+const COPY_GAP = 600_000
+let copied = -Infinity
+let copying = false
+/**
+ * Deixa neste aparelho uma cópia de tudo, e não só do que já foi aberto: lê a lista de espaços, cada espaço e os docs
+ * cuja versão guardada não é a de agora. No máximo uma vez a cada 10 min, uma leitura de cada vez, e para na falta de
+ * conexão. Onde o navegador não tem onde guardar, não faz nada.
+ * ponytail: as imagens e os anexos não entram; o aparelho pode não ter espaço para todos.
+ */
+export async function copyForOffline() {
+  if (!hasDisk || copying || Date.now() - copied < COPY_GAP) return
+  copying = true
+  const copy = async <T>(path: string): Promise<T> => {
+    await writesIdle()
+    if (net.offline || net.locked || net.full) throw new Error('fica para depois')
+    const before = enqueued
+    const data = await read<T>(path)
+    if (enqueued === before) keepRead(path, JSON.stringify(data))
+    return data
+  }
+  try {
+    for (const { id } of await copy<Space[]>('spaces')) {
+      for (const doc of (await copy<SpaceData>(`spaces/${id}`)).docs) {
+        const text = await lastRead(`docs/${doc.id}`)
+        const had = text && (JSON.parse(text) as Doc)
+        // Mudar de espaço não muda a versão.
+        if (!had || had.rev !== doc.rev || had.space_id !== doc.space_id) await copy(`docs/${doc.id}`)
+      }
+    }
+    copied = Date.now()
+  } catch {
+    // Sem conexão, sessão vencida ou item excluído no meio: a próxima volta do foco tenta de novo.
+  } finally {
+    copying = false
+  }
 }
 
 type Method = 'POST' | 'PATCH' | 'DELETE'
@@ -413,6 +457,7 @@ export function logout(): Promise<boolean> {
     if (gaveUp || net.pending > 0 || net.offline) return false
     // 401: a sessão já não valia, e não há o que encerrar.
     if (!(await once('POST', 'logout', {}).then(() => true, (err) => err instanceof ApiError && err.status === 401))) return false
+    left = true
     await forgetReads()
     location.assign('/')
     return true

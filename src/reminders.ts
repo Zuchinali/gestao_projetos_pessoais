@@ -64,12 +64,13 @@ export function remind(overdue: number, due: number) {
 const GAP = 5000
 
 /**
- * Quantas tarefas estão atrasadas ou vencem hoje (o número ao lado de "Hoje") e o dia em que isso foi contado. Lê a
+ * Quantas tarefas estão atrasadas ou vencem hoje (o número ao lado de "Hoje") o dia em que isso foi contado e
+ * quantas atrasadas há em cada espaço (`late`). Lê a
  * agenda ao abrir, ao voltar o foco, quando as gravações terminam e quando o dia vira com o app aberto, no máximo uma
  * vez a cada 5 s; cada leitura passa pelo lembrete do dia. Use uma vez só no app (o Shell).
  */
-export function useAgendaCount(): { count: number; day: string } {
-  const [state, setState] = useState(() => ({ count: 0, day: today() }))
+export function useAgendaCount(): { count: number; day: string; late: Record<number, number> } {
+  const [state, setState] = useState(() => ({ count: 0, day: today(), late: {} as Record<number, number> }))
   const [asked, setAsked] = useState(0)
   const ready = useNet((n) => n.pending === 0 && !n.offline && !n.locked)
   const last = useRef(0)
@@ -102,8 +103,10 @@ export function useAgendaCount(): { count: number; day: string } {
       const agenda = await read<Agenda>('agenda').catch(() => null) // erro do servidor: o número fica como está
       if (!live || !agenda) return
       const [overdue, due] = [agenda.overdue.length, agenda.today.length]
-      const next = { count: overdue + due, day: today() }
-      setState((s) => (s.count === next.count && s.day === next.day ? s : next))
+      const late: Record<number, number> = {}
+      for (const t of agenda.overdue) late[t.space_id] = (late[t.space_id] ?? 0) + 1
+      const next = { count: overdue + due, day: today(), late }
+      setState((s) => (JSON.stringify(s) === JSON.stringify(next) ? s : next))
       remind(overdue, due)
     }, Math.max(0, last.current + GAP - Date.now()))
     return () => {

@@ -25,6 +25,11 @@ function ago(day: string) {
   const n = toDay(today()) - toDay(day)
   return n <= 0 ? 'hoje' : n === 1 ? 'há 1 dia' : `há ${n} dias`
 }
+/** O servidor apaga de vez o que passou de 30 dias. */
+function left(day: string) {
+  const n = 30 - (toDay(today()) - toDay(day))
+  return n <= 0 ? 'some hoje' : n === 1 ? 'some amanhã' : `some em ${n} dias`
+}
 const titleOf = (item: TrashItem) => item.title.trim() || 'Sem título'
 
 /** A tela #/lixeira: o que foi excluído nos últimos 30 dias, por dia, com "Restaurar" e "Excluir de vez". */
@@ -108,7 +113,7 @@ export function Trash({ trash, onSpaceRestored }: { trash: TrashStore; onSpaceRe
                 <li key={item.id} data-row={item.id} className="trash-row">
                   <div className="trash-main">
                     <span className="trash-title">{title}</span>
-                    <span className="trash-meta">{KIND[item.kind][0]} · {where} · {ago(day)}</span>
+                    <span className="trash-meta">{KIND[item.kind][0]} · {where} · {ago(day)} · {left(day)}</span>
                   </div>
                   <div className="trash-actions">
                     {parent ? (

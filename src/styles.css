@@ -100,10 +100,10 @@ hr { border: 0; border-top: 1px dashed var(--line); margin: 4px 0; }
   .icon-btn:hover:not(:disabled) { color: var(--accent); }
   .theme-toggle:hover { border-color: var(--accent); }
 }
-/* Mostra o tema para o qual vai mudar. U+FE0E: sem ele, alguns aparelhos desenham um emoji. */
+/* Mostra o tema em uso. U+FE0E: sem ele, alguns aparelhos desenham um emoji. */
 .theme-toggle { border: 1px solid var(--line); font: 14px/1 var(--font-mono); transition: border-color var(--ease), color var(--ease); }
-.theme-toggle::before { content: '☀\FE0E' / ''; }
-[data-theme='light'] .theme-toggle::before { content: '☾\FE0E' / ''; }
+.theme-toggle::before { content: '☾\FE0E' / ''; }
+[data-theme='light'] .theme-toggle::before { content: '☀\FE0E' / ''; }
 
 /* Botões em que um fica ativo: zoom do Gantt e modo dos docs. */
 .segments { display: inline-flex; gap: 4px; }
@@ -235,7 +235,7 @@ textarea.input { resize: vertical; line-height: 1.5; }
 @media (hover: hover) { .space-row:hover .space-link { color: var(--accent); } }
 .space-row.active { background: var(--accent-dim); }
 .space-link, .today-link { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; min-height: calc(var(--tap) + 4px); padding: 3px 4px 3px 7px; border-radius: var(--radius); color: var(--ink); font: 400 13px/1.4 var(--font-mono); text-decoration: none; transition: color var(--ease); }
-.space-link span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.space-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Para dentro: a lista rola e cortaria o contorno. */
 .space-link:focus-visible { outline-offset: -2px; }
 .active .space-link { color: var(--accent); font-weight: 600; }
@@ -244,6 +244,7 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .today-link[aria-current] { background: var(--accent-dim); color: var(--accent); font-weight: 600; }
 @media (hover: hover) { .today-link:hover { color: var(--accent); } }
 .nav-count { margin-left: auto; color: var(--ink-dim); font: 400 12px/1 var(--font-mono); }
+.nav-count.late { color: var(--danger); font-weight: 600; }
 .space-icon { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border: 1px solid; border-radius: var(--radius); background: var(--bg); color: var(--c); font: 700 12px/1 var(--font-mono); }
 .sidebar-foot { display: grid; gap: 2px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .sidebar-foot :is(a, button) { justify-content: flex-start; padding: 0 8px; font-size: 12px; font-weight: 400; }
@@ -269,7 +270,30 @@ textarea.input { resize: vertical; line-height: 1.5; }
 /* Primeira parada do Tab. Só aparece com o foco; sem ele continua lá para o leitor de tela. */
 .skip { position: fixed; top: calc(8px + env(safe-area-inset-top)); left: calc(8px + env(safe-area-inset-left)); z-index: 6; background: var(--bg-raised); }
 .skip:not(:focus) { opacity: 0; pointer-events: none; }
-.menu-toggle, .scrim { display: none; }
+.scrim { display: none; }
+/* A barra lateral como gaveta: na tela estreita, ou recolhida pela pessoa (src/App.tsx põe a classe). */
+.app.gaveta { grid-template-columns: minmax(0, 1fr); }
+.gaveta .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 5; width: calc(min(290px, 84vw) + env(safe-area-inset-left)); visibility: hidden; transform: translateX(-100%); transition: transform var(--ease), visibility var(--ease); }
+/* Visível já no primeiro instante: elemento oculto não recebe foco. */
+.gaveta .sidebar.open { visibility: visible; transform: none; transition: transform var(--ease); }
+.gaveta .sidebar.open + .scrim { display: block; position: fixed; inset: 0; z-index: 4; border: 0; background: rgb(0 0 0 / 0.5); }
+.gaveta .topbar { padding-left: calc(8px + env(safe-area-inset-left)); }
+.gaveta .view { padding-left: env(safe-area-inset-left); }
+/* Celular em pé: as ações ao alcance do polegar. O teclado aberto as esconde onde encolhe a janela. */
+.bottom-bar { display: flex; justify-content: space-around; padding: 4px 8px calc(4px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--bg); }
+.bottom-bar > * { flex: 1; max-width: 96px; height: 48px; }
+.bottom-bar [aria-current] { color: var(--accent); }
+.main:has(> .bottom-bar) { grid-template-rows: auto minmax(0, 1fr) auto; }
+:root:has(.bottom-bar) .toasts { bottom: calc(68px + env(safe-area-inset-bottom)); }
+@media (max-height: 480px) and (max-width: 480px) {
+  .bottom-bar { display: none; }
+  :root:has(.bottom-bar) .toasts { bottom: calc(16px + env(safe-area-inset-bottom)); }
+}
+.archived-group { padding-top: 6px; }
+.archived-group > summary { display: flex; align-items: center; min-height: var(--tap); padding: 0 7px; border-radius: var(--radius); color: var(--ink-dim); font: 400 12px/1.4 var(--font-mono); cursor: pointer; }
+.archived-group > summary::before { content: '▸' / ''; margin-right: 6px; }
+.archived-group[open] > summary::before { content: '▾' / ''; }
+.spaces.archived { overflow: visible; padding: 0; }
 .icon-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
 @media (pointer: coarse) { .icon-grid { grid-template-columns: repeat(auto-fill, minmax(var(--tap), 1fr)); } }
 .icon-grid button { display: grid; place-items: center; aspect-ratio: 1; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: none; color: var(--ink-dim); transition: border-color var(--ease), color var(--ease); }
@@ -392,15 +416,8 @@ a.file-name:active { color: var(--accent); }
   .tab > svg { display: none; }
 }
 @media (max-width: 760px) {
-  .app { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 5; width: calc(min(290px, 84vw) + env(safe-area-inset-left)); visibility: hidden; transform: translateX(-100%); transition: transform var(--ease), visibility var(--ease); }
-  /* Visível já no primeiro instante: elemento oculto não recebe foco. */
-  .sidebar.open { visibility: visible; transform: none; transition: transform var(--ease); }
-  .sidebar.open + .scrim { display: block; position: fixed; inset: 0; z-index: 4; border: 0; background: rgb(0 0 0 / 0.5); }
-  .menu-toggle { display: inline-grid; }
   .dialog-side { border-left: 0; }
   .topbar { flex-wrap: wrap; gap: 0 6px; padding: calc(6px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) 0 calc(8px + env(safe-area-inset-left)); }
-  .view { padding-left: env(safe-area-inset-left); }
   .topbar-space { flex: 1; }
   .save-state { max-width: 45%; line-height: 1.25; text-align: right; white-space: normal; }
   .tabs { order: 1; width: 100%; height: 44px; }
@@ -414,4 +431,9 @@ a.file-name:active { color: var(--accent); }
   .spaces { flex: none; overflow: visible; }
 }
 /* Pelo tamanho do aparelho: no tablet, o teclado aberto encolhe a janela, e a tela pularia de lado. O iPhone não troca as medidas ao deitar. */
-@media (min-width: 761px) and (max-device-height: 480px), (min-width: 761px) and (max-device-width: 480px) { .app { grid-template-columns: calc(200px + env(safe-area-inset-left)) minmax(0, 1fr); } }
+@media (min-width: 761px) and (max-device-height: 480px), (min-width: 761px) and (max-device-width: 480px) { .app:not(.gaveta) { grid-template-columns: calc(200px + env(safe-area-inset-left)) minmax(0, 1fr); } }
+/* Imagem ampliada (showImage em ui.tsx): a janela cresce até onde a tela deixa. */
+.dialog:has(> .dialog-body > .image-full) { width: fit-content; max-width: calc(100vw - 24px); }
+.image-full { display: block; max-width: 100%; max-height: calc(100dvh - 110px); margin: 0 auto; object-fit: contain; cursor: zoom-out; }
+/* A palavra procurada, nos resultados da busca: no matiz, sem o amarelo do navegador. */
+.search-row mark { background: none; color: var(--accent); font-weight: 700; }

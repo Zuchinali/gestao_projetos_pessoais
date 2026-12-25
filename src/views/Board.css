@@ -26,6 +26,12 @@
 .bd-col[data-done] .bd-title { color: var(--ink-dim); }
 @media (hover: hover) { .bd-list > .bd-card:hover > .bd-title { color: var(--accent); } }
 .bd-title:focus-visible { outline: none; }
+/* O círculo de concluir, à esquerda do título. A área de toque passa do desenho para os lados. */
+.bd-check { position: absolute; top: 11px; left: 11px; display: grid; place-items: center; width: 17px; height: 17px; padding: 0; border: 1px solid var(--line-strong); border-radius: 50%; background: none; color: transparent; cursor: pointer; transition: border-color var(--ease), color var(--ease); }
+.bd-check::before { content: ''; position: absolute; inset: calc((17px - var(--tap)) / 2); }
+@media (hover: hover) { .bd-check:hover { border-color: var(--accent); color: var(--accent); } }
+.bd-check:active { border-color: var(--accent); color: var(--accent); }
+.bd-card:has(> .bd-check) > .bd-title { padding-left: 26px; }
 .bd-title > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow-wrap: anywhere; }
 
 .bd-tags, .bd-meta { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }

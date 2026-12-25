@@ -1,5 +1,6 @@
 import { plain } from '../shared/text.ts'
-import type { Task } from '../shared/types.ts'
+import type { Status, Task } from '../shared/types.ts'
+import { addDays, toDay } from './dates.ts'
 
 /**
  * A tarefa `id` e todas as que dependem dela, direto ou por meio de outras. Nenhuma delas pode virar bloqueadora de
@@ -35,4 +36,34 @@ export function candidates<T extends Task>(tasks: T[], task: Task, text: string)
 export function startsBefore(task: Task, blocker: Task): boolean {
   const start = task.start_date ?? task.due_date
   return !!start && !!blocker.due_date && start < blocker.due_date
+}
+
+export type Dates = Pick<Task, 'id' | 'start_date' | 'due_date'>
+/**
+ * "Empurrar junto": as datas novas de quem depende de `id`, direto ou por meio de outras, e começaria antes de a
+ * bloqueadora terminar. Cada uma anda só o necessário para começar no dia do prazo dela, com a mesma duração. Quem já
+ * foi concluída não anda, nem quem depende só dela.
+ */
+export function pushed(tasks: Task[], statuses: Status[], id: number): Dates[] {
+  const done = new Set(statuses.filter((s) => s.done).map((s) => s.id))
+  const now = new Map(tasks.map((t) => [t.id, t]))
+  const moved = new Map<number, Dates>()
+  // A fila cresce durante a volta. Não há círculo (o servidor recusa), então ela acaba.
+  const queue = [id]
+  for (const blocker of queue) {
+    for (const t of tasks) {
+      const task = now.get(t.id)!
+      if (!t.blocked_by.includes(blocker) || done.has(t.status_id) || !startsBefore(task, now.get(blocker)!)) continue
+      const gap = toDay(now.get(blocker)!.due_date!) - toDay((task.start_date ?? task.due_date)!)
+      const dates = {
+        id: t.id,
+        start_date: task.start_date && addDays(task.start_date, gap),
+        due_date: task.due_date && addDays(task.due_date, gap),
+      }
+      moved.set(t.id, dates)
+      now.set(t.id, { ...task, ...dates })
+      queue.push(t.id)
+    }
+  }
+  return [...moved.values()]
 }

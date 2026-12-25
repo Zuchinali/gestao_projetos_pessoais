@@ -3,6 +3,7 @@ import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode,
 } from 'react'
+import { repeatLabel } from '../../shared/repeat.ts'
 import { PALETTE, type Status } from '../../shared/types.ts'
 import { useNet } from '../api.ts'
 import { addDays, formatDate, fromDay, isOverdue, toDay, today } from '../dates.ts'
@@ -12,7 +13,7 @@ import {
 } from '../gantt-math.ts'
 import { go, href } from '../router.ts'
 import type { LocalTask, SpaceStore, TaskViewProps } from '../store.ts'
-import { colorVar, EmptyState, recall, remember, RepeatMark, REPEATS } from '../ui.tsx'
+import { colorVar, EmptyState, recall, remember, RepeatMark, toast } from '../ui.tsx'
 import './Gantt.css'
 import { GANTT_TODAY } from './Shortcuts.tsx'
 
@@ -73,7 +74,7 @@ function describe({ start_date: s, due_date: d }: Dates): string {
   return d ? `Prazo ${formatDate(d)}` : s ? `Início ${formatDate(s)}` : 'Sem data'
 }
 
-export function Gantt({ store, tasks, filtering }: TaskViewProps) {
+export function Gantt({ store, tasks, filtering, defaults, hides }: TaskViewProps) {
   const { statuses } = store.data
   const byStatus = useMemo(() => new Map(statuses.map((s) => [s.id, s])), [statuses])
   const [showDone, setShowDone] = useState(() => recall(DONE_KEY) === '1')
@@ -101,7 +102,8 @@ export function Gantt({ store, tasks, filtering }: TaskViewProps) {
   const first = statuses.find((s) => !s.done) ?? statuses[0]
   const create = first && (async () => {
     const here = href({ spaceId: store.spaceId, tab: 'gantt' })
-    const task = await store.createTask({ status_id: first.id, title: 'Nova tarefa', start_date: today(), due_date: addDays(today(), 2) })
+    const task = await store.createTask({ ...defaults, status_id: first.id, title: 'Nova tarefa', start_date: today(), due_date: addDays(today(), 2) })
+    if (task && hides(task)) toast(`Criada em ${first.name}. O filtro pode estar escondendo ela.`)
     // Sem conexão a resposta pode demorar: só abre o painel se a pessoa continua aqui, sem outra tarefa aberta.
     if (task && location.hash === here) go({ spaceId: store.spaceId, tab: 'gantt', itemId: task.id })
   })
@@ -273,7 +275,7 @@ function Chart({ store, byStatus, dated, undated, showDone, onDone, onNew }: {
       save: (id, patch) => {
         if (!Object.keys(patch).length) return
         edited.current = id
-        void latest.current.store.updateTask(id, patch)
+        void latest.current.store.changeDates(id, patch, 'Datas alteradas')
       },
       open: (id) => go({ spaceId: latest.current.store.spaceId, tab: 'gantt', itemId: id }),
       announce: (text) => {
@@ -402,7 +404,7 @@ function Chart({ store, byStatus, dated, undated, showDone, onDone, onNew }: {
                       {open && (
                         <>
                           <span className="gantt-hint">Clique em um dia ou arraste para agendar</span>
-                          <span className="gantt-hint gantt-touch">Segure a barra para mover ou esticar</span>
+                          <span className="gantt-hint gantt-touch">Toque em um dia para agendar; segure a barra para mover</span>
                         </>
                       )}
                     </div>
@@ -688,7 +690,7 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view, open
   // O que as linhas de dependência desenham também está aqui, em palavras.
   const label = [
     task.title, when, status?.name, late && 'Atrasada',
-    task.repeat && `Repete: ${REPEATS.find((r) => r.value === task.repeat)?.label.toLowerCase()}`,
+    task.repeat && `Repete: ${repeatLabel(task.repeat)}`,
     open.length > 0 && `Bloqueada por ${list.format(open.map((b) => b.title))}`, rest && `Depende de ${rest}`,
     why && `Conflito: ${why}`, task.pending && 'Ainda não gravada',
   ].filter(Boolean)
@@ -765,9 +767,17 @@ const UndatedRow = memo(function UndatedRow({ task, status, start, end, px, view
 
   const show = (a: number, b: number) =>
     setGhost((g) => (g && g.start === Math.min(a, b) && g.end === Math.max(a, b) ? g : { start: Math.min(a, b), end: Math.max(a, b) }))
+  /** O último toque nesta linha foi com o dedo (ou a caneta): o clique que vem dele agenda no dia tocado. */
+  const finger = useRef(false)
   const usable = (e: PointerEvent) => !task.pending && e.pointerType === 'mouse' && !(e.target as HTMLElement).closest('button')
 
+  function onTap(e: MouseEvent<HTMLDivElement>) {
+    if (!finger.current || task.pending || (e.target as HTMLElement).closest('button')) return
+    const day = fromDay(Math.floor(view.dayAt(e.clientX)))
+    view.save(task.id, { start_date: day, due_date: day })
+  }
   function onPointerDown(e: PointerEvent<HTMLDivElement>) {
+    finger.current = e.pointerType !== 'mouse'
     if (e.button !== 0 || !usable(e)) return
     const from = Math.floor(view.dayAt(e.clientX))
     let to = from
@@ -795,7 +805,7 @@ const UndatedRow = memo(function UndatedRow({ task, status, start, end, px, view
     <li className={ghost ? 'gantt-row active' : 'gantt-row'}>
       <Name task={task} status={status} late={false} view={view} focusable />
       <div
-        className="gantt-lane free" onPointerDown={onPointerDown}
+        className="gantt-lane free" onPointerDown={onPointerDown} onClick={onTap}
         onPointerMove={(e) => {
           if (drawing.current) return
           if (!usable(e)) return setGhost(null)

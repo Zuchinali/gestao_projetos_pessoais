@@ -23,16 +23,15 @@ export function useDraft(
   const saved = useRef(value)
   const confirmed = useRef(value)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const running = useRef<Promise<void>>(undefined)
   const saveRef = useRef(save)
   useEffect(() => {
     saveRef.current = save
   })
 
-  const flush = useCallback(async () => {
-    clearTimeout(timer.current)
+  const send = useCallback(async () => {
     const sent = current.current
     const previous = saved.current
-    if (sent === previous) return
     if (required && !sent.trim()) {
       current.current = previous
       setTextState(previous)
@@ -56,6 +55,14 @@ export function useDraft(
     }
     setState(ok === false ? 'error' : current.current === saved.current ? 'saved' : 'dirty')
   }, [required])
+  /** Grava o que falta e espera a resposta, inclusive a de uma gravação já a caminho. */
+  const flush = useCallback(async () => {
+    clearTimeout(timer.current)
+    if (current.current !== saved.current) running.current = send()
+    await running.current
+  }, [send])
+  /** O servidor já tem o texto da tela. */
+  const settled = useCallback(() => current.current === confirmed.current, [])
 
   const setText = useCallback(
     (next: string) => {
@@ -101,5 +108,5 @@ export function useDraft(
     }
   }, [flush])
 
-  return { text, setText, flush, reset, state }
+  return { text, setText, flush, settled, reset, state }
 }

@@ -9,7 +9,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
-  ArrowLeft, ArrowRight, ArrowUpToLine, CalendarDays, ListChecks, Maximize2, MoreHorizontal, Paperclip, Pencil, Plus, TextAlignStart, Trash2,
+  ArrowDownWideNarrow, ArrowLeft, ArrowRight, ArrowUpToLine, CalendarClock, CalendarDays, Check, ListChecks, Maximize2, MoreHorizontal, Paperclip, Pencil, Plus, TextAlignStart, Trash2,
 } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import type { Status, Task } from '../../shared/types.ts'
@@ -18,7 +18,7 @@ import { formatDate, formatDue, isOverdue } from '../dates.ts'
 import { go } from '../router.ts'
 import { moveBefore, type LocalTask, type SpaceStore, type TaskViewProps } from '../store.ts'
 import { announce, BlockedBadge, ColorPicker, colorVar, Dialog, Field, IconButton, Menu, nextColor, PRIORITIES, RepeatMark, toast } from '../ui.tsx'
-import { taskActions } from './task-actions.tsx'
+import { dueItems, taskActions } from './task-actions.tsx'
 import { GrowText, InlineInput, isEnter, leftWindow, PriorityFlag, priorityItems, removeTask } from './TaskPanel.tsx'
 import './Board.css'
 
@@ -145,7 +145,7 @@ function useKeepScroll(ref: RefObject<HTMLElement | null>, key: UniqueIdentifier
 // mantém certo o selo "bloqueada", que depende das outras tarefas.
 // ponytail: cada alteração de tarefa ainda redesenha todos os cartões uma vez (medido com 600: cerca de 25 ms). Se pesar,
 // o cartão deixa de receber a store: `blocked` vem pronto da coluna, e o menu do cartão lê a store só ao abrir.
-export const Board = memo(function Board({ store, tasks, filtering, onTag }: TaskViewProps) {
+export const Board = memo(function Board({ store, tasks, onTag, defaults, hides }: TaskViewProps) {
   const { statuses } = store.data
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null)
   // Enquanto o cartão está em outra coluna, a cópia local é só o lugar dele, aplicado sobre os dados do momento.
@@ -260,7 +260,7 @@ export const Board = memo(function Board({ store, tasks, filtering, onTag }: Tas
     >
       <div ref={board} className={activeId === null ? 'bd' : 'bd bd-dragging'} onKeyDown={onArrow}>
         <SortableContext items={statuses.map((s) => colId(s.id))} strategy={horizontalListSortingStrategy}>
-          {statuses.map((s, i) => <Column key={s.id} store={store} status={s} index={i} tasks={columns.get(s.id)!} filtering={filtering} keep={place?.id} onTag={onTag} />)}
+          {statuses.map((s, i) => <Column key={s.id} store={store} status={s} index={i} tasks={columns.get(s.id)!} keep={place?.id} onTag={onTag} defaults={defaults} hides={hides} />)}
         </SortableContext>
         <div className="bd-new">
           {newColumn === null ? (
@@ -273,6 +273,7 @@ export const Board = memo(function Board({ store, tasks, filtering, onTag }: Tas
       <DragOverlay dropAnimation={DROP}>
         {activeTask ? (
           <div className="bd-card bd-lift">
+            {canCheck(store, activeTask) && <span className="bd-check" />}
             <span className="bd-title"><span>{activeTask.title}</span></span>
             <CardInfo task={activeTask} status={statuses.find((s) => s.id === activeTask.status_id)} blocked={isBlocked(store, activeTask)} />
           </div>
@@ -299,9 +300,9 @@ const StatusName = ({ status }: { status: Status }) => (
   <span className="status" style={colorVar(status.color)}><span>{status.name}</span></span>
 )
 
-const Column = memo(function Column({ store, status, index, tasks, filtering, keep, onTag }: {
-  store: SpaceStore; status: Status; index: number; tasks: LocalTask[]; filtering: boolean; keep?: number; onTag: (tag: string) => void
-}) {
+const Column = memo(function Column({ store, status, index, tasks, keep, onTag, defaults, hides }: {
+  store: SpaceStore; status: Status; index: number; tasks: LocalTask[]; keep?: number
+} & Pick<TaskViewProps, 'onTag' | 'defaults' | 'hides'>) {
   const { statuses } = store.data
   const [renaming, setRenaming] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -332,9 +333,18 @@ const Column = memo(function Column({ store, status, index, tasks, filtering, ke
     setDraft(next)
     // Recusada: devolve o texto ao campo, sem apagar o que já foi digitado depois.
     if (!title) return
-    const saving = store.createTask({ status_id: status.id, title })
-    if (filtering) toast(`Criada em ${status.name}. O filtro pode estar escondendo ela.`)
-    if (!(await saving)) setDraft((d) => (d?.trim() ? `${title} ${d}` : title))
+    const saved = await store.createTask({ ...defaults, status_id: status.id, title })
+    if (!saved) setDraft((d) => (d?.trim() ? `${title} ${d}` : title))
+    else if (hides(saved)) toast(`Criada em ${status.name}. O filtro pode estar escondendo ela.`)
+  }
+
+  /** Vale para a coluna inteira, e não só para o que o filtro mostra. Depois de ordenar, arrastar continua livre. */
+  function sort(by: 'prazo' | 'prioridade') {
+    const due = (a: Task, b: Task) => (a.due_date ?? '9999-99').localeCompare(b.due_date ?? '9999-99')
+    const urgent = (a: Task, b: Task) => b.priority - a.priority
+    const [first, then] = by === 'prazo' ? [due, urgent] : [urgent, due]
+    const sorted = store.data.tasks.filter((t) => t.status_id === status.id).sort((a, b) => first(a, b) || then(a, b))
+    void store.orderColumn(status.id, sorted.map((t) => t.id), `Coluna ordenada por ${by}`)
   }
 
   /**
@@ -390,6 +400,10 @@ const Column = memo(function Column({ store, status, index, tasks, filtering, ke
             items={[
               { label: 'Renomear', icon: <Pencil size={16} />, onSelect: () => setRenaming(true) },
               { label: 'Tarefas aqui contam como concluídas', checked: status.done, onSelect: () => void store.updateStatus(status.id, { done: !status.done }) },
+              'separator',
+              // Na coluna concluída a ordem é sempre a da conclusão.
+              { label: 'Ordenar por prazo', icon: <CalendarClock size={16} />, disabled: status.done || total < 2, onSelect: () => sort('prazo') },
+              { label: 'Ordenar por prioridade', icon: <ArrowDownWideNarrow size={16} />, disabled: status.done || total < 2, onSelect: () => sort('prioridade') },
               'separator',
               { label: 'Mover para a esquerda', icon: <ArrowLeft size={16} />, disabled: index === 0, onSelect: () => void store.moveStatus(status.id, statuses[index - 1]!.id) },
               { label: 'Mover para a direita', icon: <ArrowRight size={16} />, disabled: index === statuses.length - 1, onSelect: () => void store.moveStatus(status.id, statuses[index + 2]?.id ?? null) },
@@ -502,12 +516,37 @@ const Card = memo(function Card({ store, task, status, onTag }: { store: SpaceSt
       <button ref={setActivatorNodeRef} type="button" className="bd-title" data-task={task.id} {...attributes} onKeyUp={noSpaceClick}>
         <span>{task.title}</span>
       </button>
+      {/* Depois do título no código, para o Tab e as setas passarem primeiro por ele; na tela fica à esquerda. */}
+      {!pending && canCheck(store, task) && (
+        <button
+          type="button" className="bd-check" aria-label={`Concluir ${task.title}`} title="Concluir" {...noDrag}
+          onClick={(e) => {
+            e.stopPropagation()
+            complete(store, task, e.currentTarget)
+          }}
+        >
+          <Check size={12} aria-hidden />
+        </button>
+      )}
       {pending && <Sending />}
       <CardInfo task={task} status={status} blocked={isBlocked(store, task)} onTag={pending ? undefined : onTag} />
       {!pending && <CardMenu store={store} task={task} status={status} />}
     </li>
   )
 })
+
+/** O círculo de concluir: só em coluna não concluída, e se há uma concluída para onde levar. */
+const canCheck = (store: SpaceStore, task: Task) =>
+  store.data.statuses.some((s) => s.done) && !store.data.statuses.find((s) => s.id === task.status_id)?.done
+/** Conclui pelo círculo. O cartão sai da coluna: o foco passa para o vizinho, para seguir a lista. */
+function complete(store: SpaceStore, task: Task, from: HTMLElement) {
+  const card = from.closest('.bd-card')
+  // Sem vizinho, o "Adicionar tarefa" da coluna.
+  const near = (card?.nextElementSibling ?? card?.previousElementSibling)?.querySelector<HTMLElement>('.bd-title')
+    ?? card?.closest('section')?.querySelector<HTMLElement>('.bd-add')
+  void store.moveTask(task.id, store.data.statuses.find((s) => s.done)!.id, null)
+  requestAnimationFrame(() => near?.focus({ preventScroll: true }))
+}
 
 const openTask = (store: SpaceStore, task: Task) => go({ spaceId: store.spaceId, tab: 'quadro', itemId: task.id })
 /** O selo "bloqueada" do cartão. Na coluna concluída ele não aparece: a tarefa já foi feita, não espera mais nada. */
@@ -594,6 +633,8 @@ const CardMenu = memo(function CardMenu({ store, task, status }: { store: SpaceS
           { label: 'Abrir', icon: <Maximize2 size={16} />, onSelect: () => openTask(store, task) },
           'separator',
           ...priorityItems(task, store),
+          'separator',
+          dueItems(store, task),
           'separator',
           {
             label: 'Mover para o topo', icon: <ArrowUpToLine size={16} />,

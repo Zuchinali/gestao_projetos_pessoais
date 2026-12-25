@@ -1,7 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
-import { addDays, fromDay, nextDate, toDay } from '../shared/repeat.ts'
+import { addDays, fromDay, nextDate, parseRepeat, toDay } from '../shared/repeat.ts'
 import { plain } from '../shared/text.ts'
-import type { Agenda, AgendaItem, Repeat, Restored, SearchHit, TrashKind } from '../shared/types.ts'
+import type { Agenda, AgendaItem, Restored, SearchHit, TrashKind } from '../shared/types.ts'
 import { tx } from './db.ts'
 import { fileName, MAX_FILE, MAX_FILES, sniff, TOO_BIG } from './files.ts'
 
@@ -45,7 +45,7 @@ const isDate = (v: unknown): v is string => {
 }
 const date: Check = (v) => (v === null || isDate(v) ? v : bad('Data inválida.'))
 const repeat: Check = (v) =>
-  typeof v === 'string' && ['', 'day', 'week', 'month', 'year'].includes(v) ? v : bad('Repetição inválida.')
+  typeof v === 'string' && (v === '' || parseRepeat(v)) ? v : bad('Repetição inválida.')
 const MAX_BLOCKERS = 20
 const TOO_MANY_BLOCKERS = `Uma tarefa pode ser bloqueada por no máximo ${MAX_BLOCKERS} outras.`
 const blockedBy: Check = (v) => {
@@ -85,7 +85,7 @@ const subtasks: Check = (v) => {
 }
 
 const TABLES = {
-  spaces: { name: text('Nome', 80, true), color, icon: text('Ícone', 16) },
+  spaces: { name: text('Nome', 80, true), color, icon: text('Ícone', 16), archived: flag },
   statuses: { space_id: id, name: text('Nome', 60, true), color, done: flag },
   tasks: {
     space_id: id,
@@ -249,6 +249,8 @@ function pick(table: Table, body: Body): Row {
 function present(table: Table, row: Row): Row {
   const r: Record<string, unknown> = { ...row }
   if (table === 'statuses') r.done = Boolean(r.done)
+  if (table === 'spaces') r.archived = Boolean(r.archived)
+  if (table === 'docs') r.pinned = Boolean(r.pinned)
   if (table === 'tasks') {
     r.tags = JSON.parse(r.tags as string)
     r.subtasks = JSON.parse(r.subtasks as string)
@@ -291,6 +293,8 @@ export function createApi(db: DatabaseSync) {
 
   // O "hoje" de quem fez o pedido em andamento. `handle` preenche antes de cada um; tudo aqui é síncrono, não há dois ao mesmo tempo.
   let today = ''
+  /** O dia em que a gravação foi feita no aparelho (cabeçalho X-Made): sem conexão, pode ser antes do dia em que chega. */
+  let made = today
 
   const existsIn = db.prepare('SELECT 1 FROM tasks WHERE id = ? AND space_id = ?')
   const liveFiles = db.prepare('SELECT count(*) AS n FROM files WHERE owner_kind = ? AND owner_id = ? AND deleted_at IS NULL')
@@ -324,7 +328,8 @@ export function createApi(db: DatabaseSync) {
    */
   function spawn(t: Row): Row[] {
     const statusId = one('SELECT id FROM statuses WHERE space_id = ? AND done = 0 ORDER BY position, id LIMIT 1', t.space_id)?.id
-    const due = nextDate(t.due_date as string, t.repeat as Exclude<Repeat, ''>, today)
+    // Contada da conclusão, a série parte do dia em que a tarefa foi concluída, e não do dia em que isso chegou aqui.
+    const due = nextDate(t.due_date as string, t.repeat as string, parseRepeat(t.repeat as string)?.fromDone ? made : today)
     if (statusId === undefined || !isDate(due)) return [] // sem onde pôr, ou a data passou do ano 9999
     const shift = toDay(due) - toDay(t.due_date as string)
     const newId = insert('tasks', {
@@ -339,6 +344,20 @@ export function createApi(db: DatabaseSync) {
 
   /** Acerta as datas de conclusão e cria a próxima de cada tarefa que repete e passou a concluída agora. Devolve as criadas. */
   const settle = (): Row[] => (syncDone.all() as Row[]).flatMap((t) => (t.done_at && t.repeat && t.due_date ? spawn(t) : []))
+
+  // Alguma das que bloqueiam a tarefa ?1 existe no espaço dela e não está em coluna concluída.
+  const waits = db.prepare(`
+    SELECT 1 FROM tasks t, json_each(t.blocked_by) j JOIN tasks b ON b.id = j.value AND b.space_id = t.space_id
+    JOIN statuses s ON s.id = b.status_id WHERE t.id = ?1 AND s.done = 0 LIMIT 1`)
+  const isDone = (statusId: SQLInputValue) => Boolean(one('SELECT 1 FROM statuses WHERE id = ? AND done', statusId))
+  /** Junta à resposta quem a tarefa liberou, se ela acabou de ser concluída: as que dependiam dela e não esperam mais ninguém. */
+  function withFreed<T extends object>(result: T, was: Row): T {
+    if (isDone(was.status_id!) || !isDone(get('tasks', was.id as number).status_id!)) return result
+    const freed = all(`SELECT t.id, t.title FROM tasks t JOIN statuses s ON s.id = t.status_id
+      WHERE t.space_id = ? AND s.done = 0 AND EXISTS (SELECT 1 FROM json_each(t.blocked_by) WHERE value = ?) ORDER BY t.position, t.id`,
+    was.space_id!, was.id!).filter((t) => !waits.get(t.id!))
+    return freed.length ? { ...result, freed: freed.map((t) => t.title) } : result
+  }
 
   /** Quem bloqueia cada tarefa do espaço, como está guardado. */
   const blockersIn = (spaceId: SQLInputValue) =>
@@ -453,7 +472,8 @@ export function createApi(db: DatabaseSync) {
       db.prepare(sql).run(...Object.values(row), rowId)
     }
     const next = row.status_id !== undefined || row.done !== undefined ? settle() : []
-    return withNext(show(table, get(table, rowId)), next)
+    const result = withNext(show(table, get(table, rowId)), next)
+    return table === 'tasks' && row.status_id !== undefined ? withFreed(result, current) : result
   }
 
   function move(table: Table, rowId: number, body: Body) {
@@ -468,7 +488,34 @@ export function createApi(db: DatabaseSync) {
     }
     place(table, rowId, scope, before)
     const next = table === 'tasks' ? settle() : []
-    return withNext(show(table, get(table, rowId)), next)
+    const result = withNext(show(table, get(table, rowId)), next)
+    return table === 'tasks' ? withFreed(result, current) : result
+  }
+
+  /** Põe as tarefas da coluna na ordem pedida. Quem não foi citado (criado em outro aparelho) fica depois; quem não é dela é ignorado. */
+  function order(statusId: number, body: Body) {
+    get('statuses', statusId)
+    if (!Array.isArray(body.ids)) return bad('Ordem inválida.')
+    const here = all('SELECT id FROM tasks WHERE status_id = ? ORDER BY position, id', statusId).map((r) => r.id as number)
+    const asked = new Set(body.ids.map(id) as number[])
+    const upd = db.prepare('UPDATE tasks SET position = ? WHERE id = ?')
+    ;[...[...asked].filter((x) => here.includes(x)), ...here.filter((x) => !asked.has(x))].forEach((x, i) => upd.run(i, x))
+    return null
+  }
+
+  /** Leva o doc para outro espaço. O histórico e os anexos são dele, e vão junto; o texto não muda, nem a versão. */
+  function moveDoc(rowId: number, body: Body) {
+    get('docs', rowId)
+    const spaceId = id(body.space_id) as number
+    if (!one('SELECT 1 FROM spaces WHERE id = ?', spaceId)) fail(404, 'O espaço de destino não existe mais.')
+    db.prepare('UPDATE docs SET space_id = ? WHERE id = ?').run(spaceId, rowId)
+    return present('docs', get('docs', rowId))
+  }
+  /** À parte de `update`: fixar não muda o texto, então não pede nem gasta uma versão. */
+  function pinDoc(rowId: number, body: Body) {
+    get('docs', rowId)
+    db.prepare('UPDATE docs SET pinned = ? WHERE id = ?').run(flag(body.pinned), rowId)
+    return present('docs', get('docs', rowId))
   }
 
   /**
@@ -661,13 +708,17 @@ export function createApi(db: DatabaseSync) {
     if (q.length > 200) bad('Busca longa demais.')
     if (q.trim().length < 2) return []
     const words = plain(q).split(/\s+/).filter(Boolean)
+    // Os nomes dos anexos entram no texto da tarefa e do doc; os títulos das subtarefas, no da tarefa.
+    const files = (kind: string) => `(SELECT coalesce(group_concat(name, ' '), '') FROM files WHERE owner_kind = '${kind}' AND owner_id = x.id AND deleted_at IS NULL)`
     // ponytail: lê tudo e compara em JavaScript a cada busca; trocar por FTS5 do SQLite se passar de alguns milhares
     // de itens ou de dezenas de MB de texto (a busca ficar perceptível).
     const from = (table: string) => `FROM ${table} x JOIN spaces s ON s.id = x.space_id ORDER BY x.id DESC`
     const rows = [
       ...all(`SELECT 'task' AS kind, x.id, x.space_id, s.name AS space, x.title,
-        x.description || char(10) || (SELECT coalesce(group_concat(value, ' '), '') FROM json_each(x.tags)) AS body ${from('tasks')}`),
-      ...all(`SELECT 'doc' AS kind, x.id, x.space_id, s.name AS space, x.title, x.content AS body ${from('docs')}`),
+        x.description || char(10) || (SELECT coalesce(group_concat(value, ' '), '') FROM json_each(x.tags))
+        || char(10) || (SELECT coalesce(group_concat(json_extract(value, '$.title'), char(10)), '') FROM json_each(x.subtasks))
+        || char(10) || ${files('task')} AS body ${from('tasks')}`),
+      ...all(`SELECT 'doc' AS kind, x.id, x.space_id, s.name AS space, x.title, x.content || char(10) || ${files('doc')} AS body ${from('docs')}`),
       ...all(`SELECT 'bookmark' AS kind, x.id, x.space_id, s.name AS space, x.title, x.url || char(10) || x.description AS body ${from('bookmarks')}`),
     ]
     const inTitle: Row[] = []
@@ -694,15 +745,19 @@ export function createApi(db: DatabaseSync) {
         (SELECT id FROM statuses WHERE space_id = t.space_id AND done ORDER BY position, id LIMIT 1) AS done_status_id
       FROM tasks t JOIN spaces s ON s.id = t.space_id JOIN statuses st ON st.id = t.status_id`
     const item = ({ status_name, status_color, ...t }: Row) =>
-      ({ ...showTask(t), status: { name: status_name, color: status_color } }) as unknown as AgendaItem
-    const open = all(`${select} WHERE st.done = 0 AND t.due_date <= ?`, addDays(today, 7))
+      ({ ...showTask(t), status: { name: status_name, color: status_color }, blocked: Boolean(waits.get(t.id!)) }) as unknown as AgendaItem
+    const open = all(`${select} WHERE st.done = 0 AND s.archived = 0 AND (t.due_date <= ? OR t.start_date = ?)`, addDays(today, 7), today)
       .map(item)
-      .sort((a, b) => a.due_date!.localeCompare(b.due_date!) || b.priority - a.priority || a.title.localeCompare(b.title, 'pt-BR'))
+      .sort((a, b) => (a.due_date ?? '9999-99').localeCompare(b.due_date ?? '9999-99') || b.priority - a.priority || a.title.localeCompare(b.title, 'pt-BR'))
     const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString()
+    // Quem começa hoje nunca está atrasado (o início vem antes do prazo): ou vence hoje também, ou é de `starts`.
+    const starts = open.filter((t) => t.start_date === today && t.due_date !== today)
     return {
-      overdue: open.filter((t) => t.due_date! < today),
+      overdue: open.filter((t) => t.due_date && t.due_date < today),
       today: open.filter((t) => t.due_date === today),
-      week: open.filter((t) => t.due_date! > today),
+      starts,
+      // Com as de `starts` também: um app aberto desde antes de elas existirem continua mostrando todas. A tela tira as repetidas.
+      week: open.filter((t) => t.due_date && t.due_date > today && t.due_date <= addDays(today, 7)),
       done: all(`${select} WHERE t.done_at >= ? ORDER BY t.done_at DESC, t.id DESC LIMIT 50`, weekAgo).map(item),
     }
   }
@@ -717,7 +772,8 @@ export function createApi(db: DatabaseSync) {
         LEFT JOIN (SELECT owner_id, count(*) AS n FROM files WHERE owner_kind = 'task' AND deleted_at IS NULL GROUP BY owner_id) f
           ON f.owner_id = t.id
         WHERE t.space_id = ? ORDER BY t.position, t.id`, spaceId).map(showTask),
-      docs: all('SELECT id, space_id, title, updated_at, rev FROM docs WHERE space_id = ? ORDER BY updated_at DESC, id DESC', spaceId),
+      docs: all('SELECT id, space_id, title, updated_at, rev, pinned FROM docs WHERE space_id = ? ORDER BY updated_at DESC, id DESC', spaceId)
+        .map((r) => present('docs', r)),
       bookmarks: all('SELECT * FROM bookmarks WHERE space_id = ? ORDER BY id DESC', spaceId),
     }
   }
@@ -780,7 +836,7 @@ export function createApi(db: DatabaseSync) {
     }
     if (!isTable(table) || extra !== undefined) throw new HttpError(404, 'Rota não encontrada.')
     if (rawId === undefined) {
-      if (method === 'GET' && table === 'spaces') return all('SELECT * FROM spaces ORDER BY position, id')
+      if (method === 'GET' && table === 'spaces') return all('SELECT * FROM spaces ORDER BY position, id').map((r) => present('spaces', r))
       if (method === 'POST') return create(table, body)
       throw new HttpError(405, 'Método não permitido.')
     }
@@ -788,6 +844,9 @@ export function createApi(db: DatabaseSync) {
     const rowId = Number(rawId)
     if (action === 'move' && method === 'POST' && SCOPE[table]) return move(table, rowId, body)
     if (action === 'move-space' && method === 'POST' && table === 'tasks') return moveSpace(rowId, body)
+    if (action === 'move-space' && method === 'POST' && table === 'docs') return moveDoc(rowId, body)
+    if (action === 'pin' && method === 'POST' && table === 'docs') return pinDoc(rowId, body)
+    if (action === 'order' && method === 'POST' && table === 'statuses') return order(rowId, body)
     if (action !== undefined) throw new HttpError(404, 'Rota não encontrada.')
     if (method === 'GET' && table === 'spaces') return spaceData(rowId)
     if (method === 'GET' && table === 'docs') return get('docs', rowId)
@@ -804,8 +863,9 @@ export function createApi(db: DatabaseSync) {
    * `path` já vem sem o prefixo /api/. `key` identifica a gravação: repetir com a mesma chave não grava de novo.
    * `deviceDate` é o cabeçalho X-Today como chegou (veja deviceToday).
    */
-  return function handle(method: string, path: string, query: URLSearchParams, body: Body, key = '', deviceDate = ''): unknown {
+  return function handle(method: string, path: string, query: URLSearchParams, body: Body, key = '', deviceDate = '', madeOn = ''): unknown {
     today = deviceToday(deviceDate)
+    made = isDate(madeOn) && madeOn <= today ? madeOn : today
     if (method === 'GET') return route(method, path, query, body)
     if (key.length > 100) bad('Chave inválida.')
     return tx(db, () => {

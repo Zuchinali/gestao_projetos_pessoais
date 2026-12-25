@@ -3,6 +3,7 @@ import {
   cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type ComponentProps, type CSSProperties, type KeyboardEvent, type ReactNode, type SyntheticEvent,
 } from 'react'
+import { repeatLabel } from '../shared/repeat.ts'
 import { PALETTE, type Priority, type Repeat } from '../shared/types.ts'
 import { useNet } from './api.ts'
 
@@ -36,23 +37,14 @@ export const PRIORITIES: { value: Priority; label: string; color: string }[] = [
   { value: 0, label: 'Sem prioridade', color: 'var(--ink-faint)' },
 ]
 
-/** De quanto em quanto tempo a tarefa repete, na ordem do campo "Repetir". */
-export const REPEATS: { value: Repeat; label: string }[] = [
-  { value: '', label: 'Não repete' },
-  { value: 'day', label: 'Todo dia' },
-  { value: 'week', label: 'Toda semana' },
-  { value: 'month', label: 'Todo mês' },
-  { value: 'year', label: 'Todo ano' },
-]
-
 /** O ícone de "repete" do cartão e das linhas, com o intervalo no title e para o leitor de tela. Nada, se não repete. */
 export function RepeatMark({ repeat }: { repeat: Repeat }) {
-  const label = repeat && REPEATS.find((r) => r.value === repeat)?.label
+  const label = repeatLabel(repeat)
   if (!label) return null
   return (
-    <span className="repeat-mark" title={`Repete: ${label.toLowerCase()}`}>
+    <span className="repeat-mark" title={`Repete: ${label}`}>
       <RepeatIcon size={14} aria-hidden />
-      <span className="sr-only">Repete: {label.toLowerCase()}</span>
+      <span className="sr-only">Repete: {label}</span>
     </span>
   )
 }
@@ -82,19 +74,50 @@ export function IconButton({ label, className = '', ...props }: { label: string 
   return <button type="button" className={`icon-btn ${className}`} aria-label={label} title={label} {...props} />
 }
 
-export function toggleTheme() {
+/** Uma consulta de mídia que redesenha quem a usa quando a resposta muda. */
+export function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      const m = matchMedia(query)
+      m.addEventListener('change', l)
+      return () => m.removeEventListener('change', l)
+    },
+    () => matchMedia(query).matches,
+  )
+}
+
+type Theme = 'light' | 'dark'
+/** null = automático: acompanha o sistema (public/theme.js faz isso quando não há escolha guardada). */
+export function setTheme(theme: Theme | null) {
+  // Fora da troca, que roda depois: o menu de temas se redesenha já e lê a escolha nova.
+  if (theme) remember('tema', theme)
+  else {
+    try {
+      localStorage.removeItem('tema')
+    } catch {
+      // armazenamento bloqueado: não havia escolha guardada
+    }
+  }
   const swap = () => {
-    const { dataset } = document.documentElement
-    dataset.theme = dataset.theme === 'light' ? 'dark' : 'light'
-    remember('tema', dataset.theme)
+    document.documentElement.dataset.theme = theme ?? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
   }
   // Onde o navegador sabe, a tela inteira esmaece de um tema para o outro, em vez de cada peça mudar no seu tempo.
   if (document.startViewTransition) document.startViewTransition(swap)
   else swap()
 }
 
-export function ThemeToggle() {
-  return <IconButton label="Alternar tema" className="theme-toggle" onClick={toggleTheme} />
+export const toggleTheme = () => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light')
+
+export function ThemeMenu() {
+  // Lido a cada abertura do menu, que redesenha: a escolha pode ter mudado em outra aba.
+  const [, redraw] = useState(0)
+  const chosen = recall('tema')
+  const item = (label: string, theme: Theme | null) => ({
+    label, checked: chosen === theme, onSelect: () => { setTheme(theme); redraw((n) => n + 1) },
+  })
+  return (
+    <Menu label="Tema" className="icon-btn theme-toggle" trigger={null} items={[item('Claro', 'light'), item('Escuro', 'dark'), item('Automático', null)]} />
+  )
 }
 
 /**
@@ -142,7 +165,8 @@ export function ColorPicker({ value, onChange }: { value: string; onChange: (c: 
 }
 
 export function SaveState() {
-  const busy = useNet((n) => n.pending > 0)
+  const pending = useNet((n) => n.pending)
+  const busy = pending > 0
   const offline = useNet((n) => n.offline)
   const full = useNet((n) => n.full)
   // Só aparece se demorar: piscar "Salvando…" a cada arraste distrai.
@@ -162,7 +186,7 @@ export function SaveState() {
   }
   return (
     <span className={offline ? 'save-state offline' : 'save-state'} role="status">
-      {offline ? (busy ? 'Sem conexão. Salvo assim que voltar.' : 'Sem conexão') : slow ? 'Salvando…' : ''}
+      {offline ? (busy ? `Sem conexão. ${pending} ${pending === 1 ? 'alteração' : 'alterações'} para enviar.` : 'Sem conexão') : slow ? 'Salvando…' : ''}
     </span>
   )
 }
@@ -323,10 +347,10 @@ export function Menu({ label, trigger, items, className = 'icon-btn', extra, tit
 
 // Avisos e confirmações podem ser chamados de qualquer lugar; <Overlays/> (montado uma vez no App) e cada Dialog os desenham.
 type ToastAction = { label: string; run: () => void }
-type Toast = { id: number; text: string; kind: 'info' | 'error'; action?: ToastAction; sticky?: boolean }
+type Toast = { id: number; text: string; kind: 'info' | 'error'; actions: ToastAction[]; sticky?: boolean }
 type Confirm = { title: string; message: string; details?: string[]; action: string; danger: boolean; resolve: (ok: boolean) => void }
-let overlays: { toasts: Toast[]; confirm: Confirm | null; said: { id: number; text: string } } =
-  { toasts: [], confirm: null, said: { id: 0, text: '' } }
+let overlays: { toasts: Toast[]; confirm: Confirm | null; image: { src: string; alt: string } | null; said: { id: number; text: string } } =
+  { toasts: [], confirm: null, image: null, said: { id: 0, text: '' } }
 const listeners = new Set<() => void>()
 const setOverlays = (patch: Partial<typeof overlays>) => {
   overlays = { ...overlays, ...patch }
@@ -337,24 +361,25 @@ const dismiss = (id: number) => setOverlays({ toasts: overlays.toasts.filter((t)
 
 /**
  * Aviso no pé da tela. O de erro fica até ser dispensado; os outros somem sozinhos, a não ser com `sticky` ("Nova
- * versão disponível"). `action` põe um botão no aviso ("Desfazer"): apertar roda `run` e fecha o aviso.
+ * versão disponível"). `action` põe um botão no aviso ("Desfazer"): apertar roda `run` e fecha o aviso. Pode ser mais de um.
  */
-export function toast(text: string, kind: Toast['kind'] = 'info', { action, sticky }: { action?: ToastAction; sticky?: boolean } = {}) {
+export function toast(text: string, kind: Toast['kind'] = 'info', { action, sticky }: { action?: ToastAction | ToastAction[]; sticky?: boolean } = {}) {
+  const actions = action ? [action].flat() : []
   // Com ação, cada aviso vale por si: dois "Tarefa excluída · Desfazer" seguidos desfazem coisas diferentes.
-  if (!action && overlays.toasts.some((t) => t.text === text)) return
+  if (!actions.length && overlays.toasts.some((t) => t.text === text)) return
   const id = ++toastId
   const shown = overlays.toasts
   // Cabem três. Sai primeiro o mais antigo dos que somem sozinhos; os que ficam até ser dispensados (erro e `sticky`)
   // só saem antes da hora se os três forem assim.
   const out = shown.length < 3 ? null : (shown.find((t) => t.kind !== 'error' && !t.sticky) ?? shown[0])
-  setOverlays({ toasts: [...shown.filter((t) => t !== out), { id, text, kind, action, sticky }] })
+  setOverlays({ toasts: [...shown.filter((t) => t !== out), { id, text, kind, actions, sticky }] })
   if (kind === 'error' || sticky) return
   // Com o foco ou o mouse num aviso, nenhum some: o foco cairia no começo da página, e o clique, no que está por baixo.
   // (No toque não há mouse parado: o :hover fica preso no último toque.)
   const held = `.toast:focus-within${matchMedia('(hover: hover)').matches ? ', .toast:hover' : ''}`
   const expire = () => void (document.querySelector(held) ? setTimeout(expire, 1000) : dismiss(id))
   // Com ação, fica o tempo de alcançar o botão.
-  setTimeout(expire, action ? 8000 : 3500)
+  setTimeout(expire, actions.length ? 8000 : 3500)
 }
 
 /** Copia para a área de transferência e avisa. false = não deu (o aviso de erro já apareceu). */
@@ -388,6 +413,9 @@ export function confirmDialog({ title, message, details, action, danger = true }
   return new Promise((resolve) => setOverlays({ confirm: { title, message, details, action, danger, resolve } }))
 }
 
+/** Abre a imagem no tamanho da tela. Fecha com Esc, com o toque nela ou fora dela. */
+export const showImage = (src: string, alt: string) => setOverlays({ image: { src, alt } })
+
 const useOverlays = () =>
   useSyncExternalStore((l) => { listeners.add(l); return () => void listeners.delete(l) }, () => overlays)
 
@@ -419,9 +447,9 @@ function Toasts() {
           <div key={t.id} className={`toast toast-${t.kind}`}>
             {/* O papel fica só no texto, para o leitor de tela não ler junto os nomes dos botões. */}
             <span role={t.id <= since ? undefined : t.kind === 'error' ? 'alert' : 'status'}>{t.text}</span>
-            {t.action && (
-              <button type="button" className="btn toast-action" onClick={() => { dismiss(t.id); t.action!.run() }}>{t.action.label}</button>
-            )}
+            {t.actions.map((a) => (
+              <button key={a.label} type="button" className="btn toast-action" onClick={() => { dismiss(t.id); a.run() }}>{a.label}</button>
+            ))}
             <IconButton label="Dispensar" onClick={() => dismiss(t.id)}><X size={16} /></IconButton>
           </div>
         ))}
@@ -431,8 +459,9 @@ function Toasts() {
 }
 
 export function Overlays() {
-  const { confirm } = useOverlays()
+  const { confirm, image } = useOverlays()
   const text = useId()
+  const closeImage = () => setOverlays({ image: null })
   const answer = (ok: boolean) => {
     confirm?.resolve(ok)
     setOverlays({ confirm: null })
@@ -452,6 +481,11 @@ export function Overlays() {
               {confirm.action}
             </button>
           </footer>
+        </Dialog>
+      )}
+      {image && (
+        <Dialog title={image.alt || 'Imagem'} onClose={closeImage}>
+          <img className="image-full" src={image.src} alt={image.alt} onClick={closeImage} />
         </Dialog>
       )}
       <Toasts />

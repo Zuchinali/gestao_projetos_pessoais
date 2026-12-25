@@ -174,7 +174,7 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
     }
     if (path === 'backup' && method === 'GET') return backup(res)
     const header = (name: string) => String(req.headers[name] ?? '')
-    const result = api(method, path, url.searchParams, body, header('idempotency-key'), header('x-today'))
+    const result = api(method, path, url.searchParams, body, header('idempotency-key'), header('x-today'), header('x-made'))
     if (method === 'GET' && /^files\/\d+$/.test(path)) return sendFile(res, result as Parameters<typeof sendFile>[1], header('if-none-match'))
     json(req, res, 200, result)
   }

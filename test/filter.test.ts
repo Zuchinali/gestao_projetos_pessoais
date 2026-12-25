@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Status, Task } from '../shared/types.ts'
 import { addDays, today } from '../src/dates.ts'
-import { filterTasks, isFiltering, NO_FILTER, plain, toggle } from '../src/filter.ts'
+import { filterTasks, inherit, isFiltering, NO_FILTER, plain, toggle } from '../src/filter.ts'
 
 const statuses: Status[] = [
   { id: 1, space_id: 1, name: 'A fazer', color: '#64748b', done: false, position: 0 },
@@ -33,10 +33,14 @@ test('sem filtro devolve a própria lista', () => {
   assert.equal(isFiltering({ ...NO_FILTER, overdue: true }), true)
 })
 
-test('texto procura no título, sem acento nem caixa, e todas as palavras precisam aparecer', () => {
+test('texto procura no título, na descrição, nas etiquetas e nas subtarefas, sem acento nem caixa, e todas as palavras precisam aparecer', () => {
   assert.deepEqual(titulos({ text: 'orcamento' }), ['Revisão do orçamento', 'Orcamento da obra'])
   assert.deepEqual(titulos({ text: 'ORÇAMENTO obra' }), ['Orcamento da obra'])
-  assert.deepEqual(titulos({ text: 'casa' }), [], 'etiqueta não entra na busca por texto')
+  assert.deepEqual(titulos({ text: 'casa' }), ['Revisão do orçamento', 'Comprar tinta'])
+  const lista = [tarefa({ title: 'A', description: 'Ligar para o João' }), tarefa({ title: 'B', subtasks: [{ id: 'a', title: 'Medir a sala', done: false }] })]
+  const achadas = (text: string) => filterTasks(lista, statuses, { ...NO_FILTER, text }).map((t) => t.title)
+  assert.deepEqual(achadas('joao'), ['A'])
+  assert.deepEqual(achadas('b medir'), ['B'], 'cada palavra pode estar num lugar')
 })
 
 test('etiquetas e prioridades: basta uma de cada grupo', () => {
@@ -47,6 +51,20 @@ test('etiquetas e prioridades: basta uma de cada grupo', () => {
 
 test('atrasadas: prazo vencido fora de coluna concluída', () => {
   assert.deepEqual(titulos({ overdue: true }), ['Revisão do orçamento'])
+})
+
+test('sem prazo, e livres: não concluídas que ninguém aberto bloqueia', () => {
+  assert.deepEqual(titulos({ noDue: true }), ['Orcamento da obra'])
+  const aberta = tarefa({ title: 'aberta' })
+  const feita = tarefa({ title: 'feita', status_id: 2 })
+  const lista = [aberta, feita, tarefa({ title: 'espera', blocked_by: [feita.id, aberta.id] }), tarefa({ title: 'pode', blocked_by: [feita.id] })]
+  assert.deepEqual(filterTasks(lista, statuses, { ...NO_FILTER, free: true }).map((t) => t.title), ['aberta', 'pode'])
+})
+
+test('a tarefa nova herda a etiqueta e a prioridade só quando há uma de cada', () => {
+  assert.deepEqual(inherit({ ...NO_FILTER, tags: ['casa'], priorities: [4], overdue: true }), { tags: ['casa'], priority: 4 })
+  assert.deepEqual(inherit({ ...NO_FILTER, tags: ['casa', 'obra'], priorities: [0] }), { priority: 0 })
+  assert.deepEqual(inherit(NO_FILTER), {})
 })
 
 test('os grupos se somam', () => {

@@ -5,17 +5,22 @@ Markdown e Bookmarks. Roda no seu computador, guarda tudo num arquivo só e abre
 
 O que dá para fazer:
 
-- **Quadro**: colunas, cartões que você arrasta, filtros por texto, etiqueta, prioridade e prazo.
-- **Gantt**: as mesmas tarefas no tempo, com dependências ("bloqueada por") e marcos.
-- **Docs**: textos em Markdown, com histórico de versões.
+- **Quadro**: colunas, cartões que você arrasta ou conclui pelo círculo, ordenar a coluna por prazo ou prioridade, e
+  filtros por texto (título, descrição, etiqueta e subtarefa), etiqueta, prioridade, prazo e "só livres".
+- **Gantt**: as mesmas tarefas no tempo, com dependências ("bloqueada por") e marcos. Quando um prazo muda e atropela quem
+  depende dele, o aviso oferece "Empurrar junto"; sem esse toque, nada anda sozinho.
+- **Docs**: textos em Markdown, com histórico de versões. Dá para fixar, duplicar, mover de espaço, imprimir (ou salvar em
+  PDF) e ver os anexos.
 - **Bookmarks**: links guardados, com busca.
-- **Tela Hoje e lembretes**: o que está atrasado, o que vence hoje e nos próximos 7 dias.
-- **Tarefas que repetem**: todo dia, semana, mês ou ano.
+- **Tela Hoje e lembretes**: o que está atrasado, o que vence ou começa hoje e os próximos 7 dias, dia a dia, com "Adiar".
+- **Tarefas que repetem**: por dia, dia útil, semana, mês ou ano, a cada N, contando do prazo ou da conclusão. "Pular esta
+  vez" leva à próxima data.
 - **Anexos**: arquivos e imagens nas tarefas e nos docs.
-- **Busca em tudo** com Ctrl+K.
+- **Busca em tudo** com Ctrl+K, inclusive subtarefas e nomes de anexos. Aberta, já mostra o que você viu por último.
 - **Lixeira de 30 dias**, com "Desfazer" na hora de excluir.
-- **Instalar como app** e abrir sem conexão. No celular, o botão "Instalar app" fica no menu de espaços; no iPhone ele mostra o caminho.
-- **Temas claro e escuro**.
+- **Arquivar um espaço**: ele sai da frente e da tela Hoje, sem ser apagado.
+- **Instalar como app** e abrir sem conexão. Os espaços e os textos dos docs são copiados sozinhos para o aparelho; as imagens e os anexos, não. No celular, o botão "Instalar app" fica no menu de espaços; no iPhone ele mostra o caminho.
+- **Temas claro, escuro e automático** (o do aparelho).
 
 ## Começar
 
@@ -175,7 +180,7 @@ rede local (`http://192.168...`), estas três coisas **não funcionam**:
 
 Pelo mesmo motivo, no celular o app não guarda a última tela para abrir na hora: ele sempre busca os dados no servidor.
 
-O resto funciona: Quadro, Gantt (segure a barra com o dedo para mover), Docs, Bookmarks, anexos, busca, lixeira, tela
+O resto funciona: Quadro, Gantt (segure a barra com o dedo para mover; toque num dia para agendar quem não tem data), Docs, Bookmarks, anexos, busca, lixeira, tela
 Hoje e o lembrete que aparece dentro do app. Se a conexão cair com o app aberto, o que você alterar fica guardado e é
 enviado quando ela voltar.
 
@@ -275,7 +280,7 @@ porta, ele não percebe. Por isso o passo 1 vale sempre.
 - Excluir um espaço pede confirmação e diz o que vai junto (tarefas, docs e bookmarks). Ele também vai para a lixeira.
 - Excluir uma coluna com tarefas pergunta antes para qual coluna elas vão. Nesse caso não há "Desfazer".
 - A tela **Lixeira**, na barra lateral, mostra o que foi excluído. Cada item tem "Restaurar" e "Excluir de vez".
-- Os itens ficam **30 dias**. Depois disso são apagados de vez, sozinhos. A limpeza roda de hora em hora, sempre depois
+- Os itens ficam **30 dias**. Depois disso são apagados de vez, sozinhos; cada um mostra em quantos dias some. A limpeza roda de hora em hora, sempre depois
   do backup do dia.
 - "Esvaziar lixeira" apaga tudo de uma vez, para sempre.
 - Item de um espaço que também foi excluído só volta depois de restaurar o espaço.
@@ -298,7 +303,7 @@ Aperte `?` no app para ver esta lista. Os atalhos de uma tecla só valem quando 
 |---|---|
 | `1` `2` `3` `4` | Quadro, Gantt, Docs e Bookmarks |
 | `H` | Hoje: o que está atrasado e o que vence nos próximos dias |
-| `N` | Nova tarefa |
+| `N` | Nova tarefa, inclusive na tela Hoje |
 | `Ctrl` + `K` | Buscar em tudo, ir para um espaço ou rodar uma ação |
 | `/` | Filtrar as tarefas; nos Docs e nos Bookmarks, buscar; sem campo na tela, buscar em tudo |
 | `T` | No Gantt, ir para hoje |
@@ -321,7 +326,7 @@ Aperte `?` no app para ver esta lista. Os atalhos de uma tecla só valem quando 
 | `Shift` + setas | Mudar a duração |
 | `Enter` | Abrir a tarefa |
 
-`1` a `4`, `N` e `T` precisam de um espaço aberto.
+`1` a `4` e `T` precisam de um espaço aberto.
 
 ## Docker (opcional)
 
@@ -504,7 +509,7 @@ Conferir tudo de uma vez (tipos, os 257 testes de unidade e a compilação):
 npm run check
 ```
 
-Testes de tela (69 cenários, perto de um minuto; usam o Edge ou o Chrome já instalado):
+Testes de tela (81 cenários, pouco mais de um minuto; usam o Edge ou o Chrome já instalado):
 
 ```
 npm run test:e2e

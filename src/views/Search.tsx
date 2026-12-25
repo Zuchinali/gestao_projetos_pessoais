@@ -1,8 +1,9 @@
 import { Search as SearchIcon } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { plain } from '../../shared/text.ts'
 import type { SearchHit } from '../../shared/types.ts'
 import { read, useNet } from '../api.ts'
+import { recents, type Recent } from '../recents.ts'
 import { go, itemRoute } from '../router.ts'
 import { Dialog, toast } from '../ui.tsx'
 
@@ -10,11 +11,29 @@ import { Dialog, toast } from '../ui.tsx'
 export type Command = { kind: 'espaço' | 'ação'; label: string; run: () => void }
 
 const KIND: Record<SearchHit['kind'], string> = { task: 'tarefa', doc: 'doc', bookmark: 'bookmark' }
+/**
+ * O texto com as palavras procuradas em destaque. A comparação é sem acento nem caixa, e as posições só valem se tirar
+ * os acentos não muda o tamanho do texto; se mudar, ele vai sem destaque.
+ */
+export function highlight(text: string, words: string[]): ReactNode {
+  text = text.normalize('NFC')
+  const flat = plain(text)
+  if (flat.length !== text.length || !words.length) return text
+  const on = new Array<boolean>(text.length).fill(false)
+  for (const w of words) for (let i = flat.indexOf(w); i >= 0; i = flat.indexOf(w, i + 1)) on.fill(true, i, i + w.length)
+  const out: ReactNode[] = []
+  for (let i = 0, j; i < text.length; i = j) {
+    for (j = i + 1; j < text.length && on[j] === on[i]; j++);
+    out.push(on[i] ? <mark key={i}>{text.slice(i, j)}</mark> : text.slice(i, j))
+  }
+  return out
+}
+
 type Row = { kind: string; title: string; space?: string; snippet?: string; run: () => void }
 
 /**
  * Busca em tudo e paleta de comandos (Ctrl+K e a lupa do topo). O campo é um combobox: o foco nunca sai dele, as setas
- * mudam a opção marcada (aria-activedescendant) e Enter a abre. Com o campo vazio aparecem os `commands`; digitar os
+ * mudam a opção marcada (aria-activedescendant) e Enter a abre. Com o campo vazio aparecem os abertos há pouco e os `commands`; digitar os
  * filtra (sem acento nem caixa) e, com 2 letras ou mais, soma o que o servidor achar em tarefas, docs e bookmarks.
  */
 export function SearchPalette({ commands, onClose }: { commands: Command[]; onClose: () => void }) {
@@ -22,6 +41,8 @@ export function SearchPalette({ commands, onClose }: { commands: Command[]; onCl
   /** A última resposta do servidor, com a pergunta que ela responde. */
   const [found, setFound] = useState<{ q: string; hits: SearchHit[] } | null>(null)
   const [active, setActive] = useState(0)
+  const [recent, setRecent] = useState<Recent[]>([])
+  useEffect(() => void recents().then(setRecent), [])
   const offline = useNet((n) => n.offline)
   const id = useId()
   const list = useRef<HTMLUListElement>(null)
@@ -52,7 +73,11 @@ export function SearchPalette({ commands, onClose }: { commands: Command[]; onCl
     const label = plain(c.label)
     return words.every((w) => label.includes(w))
   })
+  const opened = q ? [] : recent
+  /** Quantas linhas não dependem do servidor. */
+  const local = opened.length + matching.length
   const rows: Row[] = [
+    ...opened.map((r) => ({ kind: KIND[r.kind], title: r.title.trim() || 'Sem título', space: r.space, run: () => go(itemRoute(r.kind, r.space_id, r.id)) })),
     ...matching.map((c) => ({ kind: c.kind, title: c.label, run: c.run })),
     ...hits.map((h) => ({
       kind: KIND[h.kind], title: h.title.trim() || 'Sem título', space: h.space, snippet: h.snippet,
@@ -87,7 +112,7 @@ export function SearchPalette({ commands, onClose }: { commands: Command[]; onCl
     } else if (e.key === 'Enter') {
       // Com a resposta nova a caminho, os resultados na tela são os da pergunta anterior: Enter não abre um deles (quem
       // digita e confirma em seguida abriria o que não casa com o texto). Os comandos já estão filtrados pelo texto novo.
-      if (rows[at] && (at < matching.length || found?.q === q)) choose(rows[at])
+      if (rows[at] && (at < local || found?.q === q)) choose(rows[at])
     } else if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) onClose() // o mesmo atalho que abriu
     else return
     e.preventDefault()
@@ -121,9 +146,9 @@ export function SearchPalette({ commands, onClose }: { commands: Command[]; onCl
           >
             <span className="search-kind">{r.kind}</span>
             <span className="search-main">
-              <span className="search-title">{r.title}</span>
+              <span className="search-title">{highlight(r.title, words)}</span>
               {r.space && <span className="search-space">{r.space}</span>}
-              {r.snippet && <span className="search-snippet">{r.snippet}</span>}
+              {r.snippet && <span className="search-snippet">{highlight(r.snippet, words)}</span>}
             </span>
           </li>
         ))}

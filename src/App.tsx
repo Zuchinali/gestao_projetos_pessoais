@@ -1,21 +1,22 @@
 import {
-  ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, CalendarCheck, ChartNoAxesGantt, CircleAlert, CircleDollarSign, CloudAlert, Download,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, BookmarkIcon, Brain, Briefcase, CalendarCheck, CalendarOff, ChartNoAxesGantt, CircleAlert, CircleDollarSign, CloudAlert, CornerDownRight, Download,
   Dumbbell, FileText, FolderPlus, Gamepad2, Heart, House, Keyboard, LibraryBig, Lightbulb, ListFilter, LogOut, MenuIcon,
-  MoreHorizontal, Palette, Pencil, Plane, Plus, Rocket, RotateCw, Search, Share, ShoppingCart, Smartphone, Sprout, SquareKanban, Tag, Target, Trash2,
+  MoreHorizontal, Palette, PanelLeft, PanelLeftClose, Pencil, Plane, Plus, Rocket, RotateCw, Search, Share, ShoppingCart, Smartphone, Sprout, SquareKanban, Tag, Target, Trash2,
   Wrench, type LucideIcon,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react'
-import type { Space, SpaceData } from '../shared/types.ts'
-import { getNet, leaveLater, login, logout, read, useNet } from './api.ts'
+import type { Space, SpaceData, Task } from '../shared/types.ts'
+import { copyForOffline, getNet, leaveLater, login, logout, read, useNet } from './api.ts'
 import { today } from './dates.ts'
-import { filterTasks, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
+import { filterTasks, inherit, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
 import { installApp, useInstall, watchVersion } from './pwa.ts'
 import { useAgendaCount } from './reminders.ts'
+import { addRecent, dropRecent } from './recents.ts'
 import { closeItem, go, href, TABS, useRoute, type Page, type Route, type Tab } from './router.ts'
 import { useAgenda, useSpaces, useSpaceStore, useTrash, type SpaceStore, type TaskViewProps } from './store.ts'
 import {
   ColorPicker, colorVar, confirmDialog, Dialog, EmptyState, Field, IconButton, Menu, nextColor, Overlays, PRIORITIES, recall, remember,
-  reopen, SaveState, ThemeToggle, toast, toggleTheme,
+  reopen, SaveState, ThemeMenu, toast, toggleTheme, useMedia,
 } from './ui.tsx'
 import { Board } from './views/Board.tsx'
 import { Bookmarks } from './views/Bookmarks.tsx'
@@ -37,6 +38,8 @@ const TAB_INFO: Record<Tab, { label: string; icon: typeof FileText }> = {
 }
 const PAGE_TITLE: Record<Page, string> = { hoje: 'Hoje', lixeira: 'Lixeira' }
 const LAST_SPACE = 'ultimo-espaco'
+/** "recolhida" ou "fixa": a escolha da pessoa para a barra lateral. */
+const SIDEBAR = 'barra'
 /** A aba em que cada espaço foi deixado: é nela que ele abre de novo. */
 const LAST_TAB = 'aba:'
 const lastTab = (spaceId: number) => TABS.find((t) => t === recall(LAST_TAB + spaceId))
@@ -48,10 +51,17 @@ watchVersion(() =>
 )
 
 /**
- * O botão "Sair". Com conexão, sai. Sem ela o servidor não tem como encerrar a sessão, e antes "Sair" não respondia:
+ * O botão "Sair". Com conexão, confirma e sai (entrar de novo pede a senha). Sem ela o servidor não tem como encerrar a sessão, e antes "Sair" não respondia:
  * agora pergunta, dizendo o que acontece de verdade (leaveLater, em api.ts) e quantas alterações ainda estão na fila.
  */
 async function signOut() {
+  if (!getNet().offline && navigator.onLine) {
+    const sure = await confirmDialog({
+      title: 'Sair?', message: 'Para entrar de novo neste aparelho vai ser preciso a senha. O que o app guardou aqui para abrir sem conexão é apagado.',
+      action: 'Sair', danger: false,
+    })
+    if (!sure) return
+  }
   if (await logout()) return
   // A sessão venceu enquanto esperava: a tela de senha já está na frente, e a pergunta não abre por cima dela.
   if (getNet().locked) return
@@ -159,24 +169,46 @@ function Boot() {
 
 function Shell() {
   const route = useRoute()
-  const { spaces, fresh, error, reload, create, update, move, remove } = useSpaces()
+  const { spaces, fresh, error, reload, create, update, archive, move, remove } = useSpaces()
   const offline = useNet((n) => n.offline)
   const [editing, setEditing] = useState<Space | 'new' | null>(null)
   const [drawer, setDrawer] = useState(false)
   /** "Nova tarefa" abre a janela; "Novo doc" (da paleta) cria na hora. Os dois acontecem no SpaceView, que tem a store. */
   const [creating, setCreating] = useState<'task' | 'doc' | null>(null)
   const [help, setHelp] = useState(false)
+  /** A barra lateral como gaveta: na tela estreita, sempre; na larga, se a pessoa a recolheu (no celular deitado, já começa assim). */
+  const narrow = useMedia('(max-width: 760px)')
+  const lying = useMedia('(min-width: 761px) and (max-device-height: 480px), (min-width: 761px) and (max-device-width: 480px)')
+  const [sidebar, setSidebar] = useState(() => recall(SIDEBAR))
+  const collapsed = sidebar ? sidebar === 'recolhida' : lying
+  const asDrawer = narrow || collapsed
+  /** Celular em pé: as ações mais usadas ficam ao alcance do polegar, e saem do topo. */
+  const bottomBar = useMedia('(max-width: 760px) and (min-device-height: 481px)')
   const [searching, setSearching] = useState(false)
   /** Muda quando um espaço é excluído: se a Lixeira é a tela aberta, ela relê a lista, que não saberia do item novo. */
   const [trashRev, setTrashRev] = useState(0)
   const space = spaces?.find((s) => s.id === route.spaceId)
+  const active = spaces?.filter((s) => !s.archived) ?? []
+  const archived = spaces?.filter((s) => s.archived) ?? []
+  /** Onde a "Nova tarefa" pode criar: arquivado, só o que está aberto. */
+  const targets = spaces?.filter((s) => !s.archived || s.id === space?.id) ?? []
   /**
    * O espaço do endereço sobre o qual já há resposta: achado na lista, ou perguntado ao servidor e ausente. Pelo do
    * endereço de abertura responde a primeira leitura (`fresh`).
    */
   const [asked, setAsked] = useState(route.spaceId)
   /** Atrasadas + para hoje, ao lado de "Hoje" e no título da aba; `day` refaz a tela Hoje quando o dia vira. */
-  const { count, day } = useAgendaCount()
+  const { count, day, late } = useAgendaCount()
+
+  // A cópia para usar sem conexão: um pouco depois de abrir, para não disputar com a tela, e na volta do foco.
+  useEffect(() => {
+    const timer = setTimeout(copyForOffline, 5000)
+    addEventListener('focus', copyForOffline)
+    return () => {
+      clearTimeout(timer)
+      removeEventListener('focus', copyForOffline)
+    }
+  }, [])
 
   // Sem espaço na URL (ou um que não existe mais): abre o último usado, ou o primeiro, na aba em que foi deixado.
   useEffect(() => {
@@ -197,7 +229,7 @@ function Shell() {
       }
     }
     const last = Number(recall(LAST_SPACE))
-    const target = spaces.find((s) => s.id === last) ?? spaces[0]
+    const target = spaces.find((s) => s.id === last && !s.archived) ?? spaces.find((s) => !s.archived) ?? spaces[0]
     go(target ? { spaceId: target.id, tab: lastTab(target.id) } : {}, { replace: true })
   }, [spaces, space, route.tab, route.page, route.spaceId, fresh, offline, asked, reload])
 
@@ -206,6 +238,7 @@ function Shell() {
   // se alguém já tratou a tecla.
   // AltGr passa: em alguns teclados é ele que escreve "/" e "?" (e o Windows o informa como Ctrl+Alt).
   const spaceId = space?.id
+  const canCreate = targets.length > 0
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return
@@ -232,16 +265,16 @@ function Shell() {
           field.select()
         } else setSearching(true)
       } else if (key === 'h') go({ page: 'hoje' })
+      else if (key === 'n' && canCreate) setCreating('task')
       else if (!spaceId) return
       else if (tab) go({ spaceId, tab })
-      else if (key === 'n') setCreating('task')
       else if (key === 't' && route.tab === 'gantt') dispatchEvent(new Event(GANTT_TODAY))
       else return
       e.preventDefault()
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [spaceId, route.tab])
+  }, [spaceId, route.tab, canCreate])
   useEffect(() => setDrawer(false), [route.spaceId, route.tab, route.page])
   const install = useInstall()
   const [installHelp, setInstallHelp] = useState(false)
@@ -268,13 +301,23 @@ function Shell() {
     addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !(e.target as HTMLElement).closest('[popover], dialog')) closeDrawer()
     }, opts)
-    // Celular deitado ou janela alargada: a barra lateral volta a ser fixa, e o resto não pode continuar travado.
-    matchMedia('(min-width: 761px)').addEventListener('change', closeDrawer, opts)
     return () => {
       off.abort()
       toggle.current?.focus()
     }
   }, [drawer])
+  // Celular deitado ou janela alargada: a barra lateral volta a ser fixa, e o resto não pode continuar travado.
+  useEffect(() => {
+    if (!asDrawer && drawer) closeDrawer()
+  }, [asDrawer])
+  const pin = useRef<HTMLButtonElement>(null)
+  function setCollapsed(on: boolean) {
+    const choice = on ? 'recolhida' : 'fixa'
+    remember(SIDEBAR, choice)
+    setSidebar(choice)
+    // O botão apertado some com a barra (ou o do topo, com a gaveta): o foco vai para o que ficou.
+    setTimeout(() => (on ? toggle : pin).current?.focus())
+  }
   // Com um espaço aberto, quem escreve o título da aba do navegador é o SpaceView. O contador só entra na tela Hoje.
   useEffect(() => {
     if (space) return
@@ -293,6 +336,18 @@ function Shell() {
     },
   })
 
+  /** A linha do espaço vai sair da lista: o foco passa para o vizinho, em vez de cair no começo da página. */
+  function focusNeighbour(s: Space) {
+    const links = nav.current!.querySelectorAll<HTMLElement>('.spaces:not(.archived) .space-link')
+    const i = active.findIndex((x) => x.id === s.id)
+    const next = links[i + 1] ?? links[i - 1] ?? nav.current!.querySelector<HTMLElement>('.today-link')
+    // No setTimeout, porque só dá para focar depois de a janela da pergunta fechar e a linha sair da tela.
+    setTimeout(() => next?.focus())
+  }
+  function setArchived(s: Space, on: boolean) {
+    focusNeighbour(s)
+    void archive(s.id, on)
+  }
   async function save(values: Pick<Space, 'name' | 'color' | 'icon'>) {
     setEditing(null)
     if (editing === 'new') {
@@ -322,24 +377,15 @@ function Shell() {
       action: 'Excluir espaço',
     })
     if (!ok) return
-    // A linha some, e o foco com ela: ele passa para o espaço vizinho, em vez de cair no começo da página. No setTimeout,
-    // porque só dá para focar depois de a janela da pergunta fechar e a linha sair da tela.
-    const links = nav.current!.querySelectorAll<HTMLElement>('.space-link')
-    const i = spaces!.findIndex((x) => x.id === s.id)
-    const next = links[i + 1] ?? links[i - 1]
-    setTimeout(() => next?.focus())
+    focusNeighbour(s)
     if (await remove(s.id)) setTrashRev((n) => n + 1)
   }
 
-  /** O que a busca lista além dos resultados: os espaços e as ações. As de tarefa e doc valem no espaço aberto. */
+  /** O que a busca lista além dos resultados: os espaços e as ações. "Novo doc" é no espaço aberto. */
   const commands = (): Command[] => [
-    ...(spaces ?? []).map((s) => ({ kind: 'espaço' as const, label: s.name, run: () => go({ spaceId: s.id, tab: lastTab(s.id) }) })),
-    ...(space
-      ? [
-          { kind: 'ação' as const, label: 'Nova tarefa', run: () => setCreating('task') },
-          { kind: 'ação' as const, label: 'Novo doc', run: () => setCreating('doc') },
-        ]
-      : []),
+    ...(spaces ?? []).map((s) => ({ kind: 'espaço' as const, label: s.archived ? `${s.name} (arquivado)` : s.name, run: () => go({ spaceId: s.id, tab: lastTab(s.id) }) })),
+    ...(canCreate ? [{ kind: 'ação' as const, label: 'Nova tarefa', run: () => setCreating('task') }] : []),
+    ...(space ? [{ kind: 'ação' as const, label: 'Novo doc', run: () => setCreating('doc') }] : []),
     { kind: 'ação', label: 'Hoje', run: () => go({ page: 'hoje' }) },
     { kind: 'ação', label: 'Lixeira', run: () => go({ page: 'lixeira' }) },
     { kind: 'ação', label: 'Trocar tema', run: toggleTheme },
@@ -348,8 +394,53 @@ function Shell() {
 
   if (!spaces && !error) return <Boot />
 
+  const spaceRow = (s: Space) => {
+    const i = active.indexOf(s)
+    return (
+      <li key={s.id} className={s.id === space?.id ? 'space-row active' : 'space-row'}>
+        <a
+          // Cada espaço abre na aba em que foi deixado da última vez.
+          className="space-link" href={href({ spaceId: s.id, tab: s.id === space?.id ? route.tab : lastTab(s.id) })}
+          aria-current={s.id === space?.id ? 'page' : undefined}
+          onClick={(e) => {
+            if (!drawer) return
+            // A entrada da gaveta no histórico dá lugar à do espaço escolhido: o Voltar não passa por uma gaveta já fechada.
+            e.preventDefault()
+            if (s.id === space?.id) closeDrawer()
+            else go({ spaceId: s.id, tab: lastTab(s.id) }, { replace: true })
+          }}
+        >
+          <SpaceIcon space={s} />
+          <span className="space-name">{s.name}</span>
+          {!s.archived && Boolean(late[s.id]) && (
+            <span className="nav-count late num" title="Atrasadas">{late[s.id]}<span className="sr-only"> {late[s.id] === 1 ? 'atrasada' : 'atrasadas'}</span></span>
+          )}
+        </a>
+        <Menu
+          label={`Opções de ${s.name}`}
+          trigger={<MoreHorizontal size={16} />}
+          items={[
+            { label: 'Editar', icon: <Pencil size={16} />, onSelect: () => setEditing(s) },
+            ...(s.archived
+              ? [{ label: 'Desarquivar', icon: <ArchiveRestore size={16} />, onSelect: () => setArchived(s, false) }]
+              : [
+                  { label: 'Mover para cima', icon: <ArrowUp size={16} />, disabled: i === 0, onSelect: () => void move(s.id, active[i - 1]!.id) },
+                  { label: 'Mover para baixo', icon: <ArrowDown size={16} />, disabled: i === active.length - 1, onSelect: () => void move(s.id, active[i + 2]?.id ?? null) },
+                  { label: 'Arquivar', icon: <Archive size={16} />, onSelect: () => setArchived(s, true) },
+                ]),
+            'separator',
+            { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemove(s) },
+          ]}
+        />
+      </li>
+    )
+  }
+  const menuButton = (props: { className?: string }) => (
+    <IconButton ref={toggle} label="Espaços" aria-expanded={drawer} onClick={openDrawer} {...props}><MenuIcon size={20} /></IconButton>
+  )
+
   return (
-    <div className="app">
+    <div className={asDrawer ? 'app gaveta' : 'app'}>
       {/* O href é só o endereço atual: "#conteudo" trocaria a rota, que mora no #. */}
       <a
         className="btn skip" href={href(route)} inert={drawer}
@@ -375,38 +466,23 @@ function Shell() {
           <IconButton label="Novo espaço" onClick={() => setEditing('new')}><Plus size={18} /></IconButton>
         </div>
         <ul className="spaces">
-          {spaces?.map((s, i) => (
-            <li key={s.id} className={s.id === space?.id ? 'space-row active' : 'space-row'}>
-              <a
-                // Cada espaço abre na aba em que foi deixado da última vez.
-                className="space-link" href={href({ spaceId: s.id, tab: s.id === space?.id ? route.tab : lastTab(s.id) })}
-                aria-current={s.id === space?.id ? 'page' : undefined}
-                onClick={(e) => {
-                  if (!drawer) return
-                  // A entrada da gaveta no histórico dá lugar à do espaço escolhido: o Voltar não passa por uma gaveta já fechada.
-                  e.preventDefault()
-                  if (s.id === space?.id) closeDrawer()
-                  else go({ spaceId: s.id, tab: lastTab(s.id) }, { replace: true })
-                }}
-              >
-                <SpaceIcon space={s} />
-                <span>{s.name}</span>
-              </a>
-              <Menu
-                label={`Opções de ${s.name}`}
-                trigger={<MoreHorizontal size={16} />}
-                items={[
-                  { label: 'Editar', icon: <Pencil size={16} />, onSelect: () => setEditing(s) },
-                  { label: 'Mover para cima', icon: <ArrowUp size={16} />, disabled: i === 0, onSelect: () => move(s.id, spaces[i - 1]!.id) },
-                  { label: 'Mover para baixo', icon: <ArrowDown size={16} />, disabled: i === spaces.length - 1, onSelect: () => move(s.id, spaces[i + 2]?.id ?? null) },
-                  'separator',
-                  { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => confirmRemove(s) },
-                ]}
-              />
+          {active.map(spaceRow)}
+          {archived.length > 0 && (
+            <li>
+              {/* Aberto se o espaço em uso é um deles: a linha dele tem de estar à vista. */}
+              <details className="archived-group" open={space?.archived || undefined}>
+                <summary>Arquivados ({archived.length})</summary>
+                <ul className="spaces archived">{archived.map(spaceRow)}</ul>
+              </details>
             </li>
-          ))}
+          )}
         </ul>
         <div className="sidebar-foot">
+          {!narrow && (
+            <button ref={pin} type="button" className="btn btn-ghost" onClick={() => setCollapsed(!collapsed)}>
+              {collapsed ? <><PanelLeft size={16} /> Fixar barra</> : <><PanelLeftClose size={16} /> Recolher barra</>}
+            </button>
+          )}
           <a className="btn btn-ghost" {...pageLink('lixeira')}><Trash2 size={16} /> Lixeira</a>
           {install && (
             <button type="button" className="btn btn-ghost" onClick={() => (install === 'ios' ? setInstallHelp(true) : installApp())}>
@@ -423,7 +499,7 @@ function Shell() {
       {/* Com a gaveta aberta, o que está atrás dela não recebe foco nem é lido. */}
       <div className="main" inert={drawer}>
         <header className="topbar">
-          <IconButton ref={toggle} label="Espaços" className="menu-toggle" aria-expanded={drawer} onClick={openDrawer}><MenuIcon size={20} /></IconButton>
+          {asDrawer && !bottomBar && menuButton({})}
           {space && (
             <>
               <div className="topbar-space">
@@ -444,10 +520,12 @@ function Shell() {
           )}
           {route.page && <div className="topbar-space"><h1>{PAGE_TITLE[route.page]}</h1></div>}
           <SaveState />
-          <IconButton label="Buscar" title="Buscar (Ctrl+K)" aria-keyshortcuts="Control+K" onClick={() => setSearching(true)}>
-            <Search size={18} />
-          </IconButton>
-          {space && (
+          {!bottomBar && (
+            <IconButton label="Buscar" title="Buscar (Ctrl+K)" aria-keyshortcuts="Control+K" onClick={() => setSearching(true)}>
+              <Search size={18} />
+            </IconButton>
+          )}
+          {canCreate && !bottomBar && (
             <button
               type="button" className="btn new-task" aria-label="Nova tarefa" title="Nova tarefa (N)" aria-keyshortcuts="N"
               onClick={() => setCreating('task')}
@@ -455,7 +533,7 @@ function Shell() {
               <Plus size={16} /><span>Nova tarefa</span>
             </button>
           )}
-          <ThemeToggle />
+          <ThemeMenu />
         </header>
         <main ref={view} className="view">
           {route.page === 'hoje' ? (
@@ -464,7 +542,7 @@ function Shell() {
             <TrashPage key={trashRev} onSpaceRestored={reload} />
           ) : space ? (
             <SpaceView
-              key={space.id} space={space} spaces={spaces!} route={route} onMissing={reload}
+              key={space.id} space={space} spaces={targets} route={route} onMissing={reload}
               creating={creating} onCreated={() => setCreating(null)}
             />
           ) : !spaces ? (
@@ -479,11 +557,26 @@ function Shell() {
             <Loading />
           )}
         </main>
+        {bottomBar && (
+          <nav className="bottom-bar" aria-label="Ações">
+            <a className="icon-btn" aria-label="Hoje" title="Hoje" {...pageLink('hoje')}><CalendarCheck size={20} aria-hidden /></a>
+            {menuButton({})}
+            <IconButton label="Buscar" onClick={() => setSearching(true)}><Search size={20} /></IconButton>
+            {canCreate && <IconButton label="Nova tarefa" onClick={() => setCreating('task')}><Plus size={22} /></IconButton>}
+          </nav>
+        )}
       </div>
 
       {editing && <SpaceDialog space={editing === 'new' ? null : editing} count={spaces?.length ?? 0} onClose={() => setEditing(null)} onSave={save} />}
       {help && <Shortcuts onClose={() => setHelp(false)} />}
       {installHelp && <InstallHelp onClose={() => setInstallHelp(false)} />}
+      {/* Com um espaço aberto, quem abre a janela é o SpaceView, que tem a store: o cartão aparece na hora. */}
+      {creating === 'task' && !space && canCreate && (
+        <NewTask
+          spaces={targets} spaceId={targets.find((s) => s.id === Number(recall(LAST_SPACE)))?.id ?? targets[0]!.id}
+          due={route.page === 'hoje' ? today() : ''} onClose={() => setCreating(null)}
+        />
+      )}
       {searching && <SearchPalette commands={commands()} onClose={() => setSearching(false)} />}
       <TaskActionsHost spaces={spaces ?? []} />
     </div>
@@ -534,9 +627,9 @@ function TrashPage({ onSpaceRestored }: { onSpaceRestored: () => Promise<void> }
 
 /** A tela Hoje, com o mesmo "carregando" (ou o erro) das outras. */
 function TodayPage() {
-  const { agenda, error, reload, complete } = useAgenda()
+  const { agenda, error, reload, complete, postpone } = useAgenda()
   if (!agenda) return error ? <LoadError message={error} retry={reload} /> : <Loading />
-  return <Today agenda={agenda} complete={complete} />
+  return <Today agenda={agenda} complete={complete} postpone={postpone} />
 }
 
 function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
@@ -564,6 +657,11 @@ function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
     () => [...new Set([...(data?.tasks.flatMap((t) => t.tags) ?? []), ...filter.tags])].sort((a, b) => a.localeCompare(b)),
     [data, filter.tags],
   )
+  const defaults = useMemo(() => inherit(filter), [filter])
+  const hides = useCallback(
+    (task: Task) => Boolean(data) && isFiltering(filter) && !filterTasks([...data!.tasks.filter((t) => t.id !== task.id), task], data!.statuses, filter).includes(task),
+    [data, filter],
+  )
   const onTag = useCallback((tag: string) => setFilter((f) => ({ ...f, tags: toggle(f.tags, tag) })), [])
   // O item aberto: o doc (docs) ou a tarefa (quadro e gantt). O nome dele abre o título da aba do navegador.
   const onTasks = route.tab === 'quadro' || route.tab === 'gantt'
@@ -574,6 +672,11 @@ function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
   useEffect(() => {
     document.title = title
   }, [title])
+  // Os abertos há pouco, que a busca mostra antes de se digitar.
+  const kind = doc ? 'doc' : 'task'
+  useEffect(() => {
+    if (item && item.id > 0) void addRecent({ kind, id: item.id, space_id: space.id, space: space.name, title: item.title })
+  }, [kind, item?.id, item?.title, space.id, space.name])
   // A tarefa do endereço não está nos dados desta tela. Espera um instante (a recém-criada pode chegar ao endereço um
   // desenho antes de chegar aos dados) e relê o espaço: ela pode ter sido criada em outro aparelho, e a busca, que
   // pergunta ao servidor, a acha. Só se continuar faltando (excluída, ou levada para outro espaço) avisa e tira o item
@@ -588,6 +691,7 @@ function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
     const timer = setTimeout(() => {
       if (!gone) return void reload().then(() => live && setChecked(id))
       toast('Esta tarefa não existe mais.')
+      void dropRecent({ kind: 'task', id: id! })
       go({ spaceId: space.id, tab: route.tab }, { replace: true })
     }, gone ? 0 : 200)
     return () => {
@@ -599,7 +703,7 @@ function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
   // O próprio objeto da store, que só muda quando o espaço muda: um objeto novo a cada desenho daqui (troca de rota,
   // gravação na fila) refaria o Quadro inteiro, que é memorizado.
   const store = opened as SpaceStore
-  const taskView: TaskViewProps = { store, tasks: shown, filtering: isFiltering(filter), onTag }
+  const taskView: TaskViewProps = { store, tasks: shown, filtering: isFiltering(filter), onTag, defaults, hides }
   const views = {
     quadro: () => <Board {...taskView} />,
     gantt: () => <Gantt {...taskView} />,
@@ -618,30 +722,32 @@ function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
         views[route.tab]()
       )}
       {task && <TaskPanel key={task.id} store={store} task={task} onClose={() => closeItem(route)} />}
-      {creating === 'task' && <NewTask store={store} spaces={spaces} onClose={onCreated} />}
+      {creating === 'task' && (
+        <NewTask store={store} spaces={spaces} spaceId={space.id} defaults={onTasks ? defaults : undefined} hides={onTasks ? hides : undefined} onClose={onCreated} />
+      )}
     </>
   )
 }
 
-/** Acima do Quadro e do Gantt: texto do título, e um menu com etiquetas, prioridades e "só atrasadas". */
+/** Acima do Quadro e do Gantt: texto, e um menu com etiquetas, prioridades, prazo e "só livres". */
 function FilterBar({ filter, onChange, tags, shown, total }: {
   filter: TaskFilter; onChange: (f: TaskFilter) => void; tags: string[]; shown: number; total: number
 }) {
   const field = useRef<HTMLInputElement>(null)
-  const picked = filter.tags.length + filter.priorities.length + (filter.overdue ? 1 : 0)
+  const picked = filter.tags.length + filter.priorities.length + Number(filter.overdue) + Number(filter.noDue) + Number(filter.free)
   const on = isFiltering(filter)
   return (
     <div className="filter" role="search" aria-label="Filtrar tarefas">
       <div className="filter-text">
         <Search size={16} aria-hidden />
         <input
-          ref={field} className="input" type="search" value={filter.text} placeholder="Filtrar por título"
-          aria-label="Filtrar tarefas por título" aria-keyshortcuts="/" title="Filtrar por título (/)"
+          ref={field} className="input" type="search" value={filter.text} placeholder="Filtrar tarefas"
+          aria-label="Filtrar tarefas" aria-keyshortcuts="/" title="Filtrar por título, descrição, etiqueta ou subtarefa (/)"
           onChange={(e) => onChange({ ...filter, text: e.target.value })}
         />
       </div>
       <Menu
-        label={picked ? `Filtrar: ${picked} ${picked === 1 ? 'ligado' : 'ligados'}` : 'Filtrar'} title="Filtrar por etiqueta, prioridade ou atraso"
+        label={picked ? `Filtrar: ${picked} ${picked === 1 ? 'ligado' : 'ligados'}` : 'Filtrar'} title="Filtrar por etiqueta, prioridade, prazo ou bloqueio"
         className={picked ? 'btn filter-on' : 'btn'}
         trigger={<><ListFilter size={16} /> Filtrar{picked > 0 && <span className="num">{picked}</span>}</>}
         // Com rótulo em cada grupo: a etiqueta "urgente" e a prioridade "Urgente" não se distinguem só pelo ícone.
@@ -663,8 +769,14 @@ function FilterBar({ filter, onChange, tags, shown, total }: {
           'separator',
           {
             group: 'Prazo',
-            items: [{ label: 'Só atrasadas', icon: <CircleAlert size={16} />, checked: filter.overdue, onSelect: () => onChange({ ...filter, overdue: !filter.overdue }) }],
+            // Uma tarefa não é as duas coisas: ligar uma desliga a outra.
+            items: [
+              { label: 'Só atrasadas', icon: <CircleAlert size={16} />, checked: filter.overdue, onSelect: () => onChange({ ...filter, overdue: !filter.overdue, noDue: false }) },
+              { label: 'Sem prazo', icon: <CalendarOff size={16} />, checked: filter.noDue, onSelect: () => onChange({ ...filter, noDue: !filter.noDue, overdue: false }) },
+            ],
           },
+          'separator',
+          { label: 'Só livres (nada bloqueia)', icon: <CornerDownRight size={16} />, checked: filter.free, onSelect: () => onChange({ ...filter, free: !filter.free }) },
         ]}
       />
       {/* Sempre na página, para o leitor de tela ouvir quando o número muda. */}

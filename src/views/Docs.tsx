@@ -1,14 +1,14 @@
 import {
-  ArrowLeft, Bold, CloudOff, Code, Columns2, Copy, Download, Eye, FileText, FileUp, FileX, Heading, History as HistoryIcon, ImagePlus,
-  Italic, Link, List, ListTodo, MoreHorizontal, Pencil, Plus, TextQuote, Trash2,
+  ArrowLeft, Bold, CloudOff, Code, Columns2, Copy, CopyPlus, Download, Eye, FileText, FileUp, FileX, FolderInput, Heading, History as HistoryIcon, ImagePlus,
+  Italic, Link, List, ListTodo, MoreHorizontal, Paperclip, Pencil, Pin, PinOff, Plus, Printer, TextQuote, Trash2,
 } from 'lucide-react'
 import {
-  useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ChangeEvent, type MouseEvent,
 } from 'react'
 import { flushSync } from 'react-dom'
 import type { Doc, DocMeta } from '../../shared/types.ts'
-import { useNet, write } from '../api.ts'
+import { getNet, useNet, write } from '../api.ts'
 import { formatDue, today } from '../dates.ts'
 import { useDraft } from '../draft.ts'
 import { plain } from '../filter.ts'
@@ -16,9 +16,12 @@ import { renderMarkdown } from '../markdown.ts'
 import { attachFiles, MD_KEYS, mdArea, runMd, type FileOwner, type MdCommand } from '../md-area.ts'
 import { fileName, toggleCode, toggleLines, toggleTask } from '../md-edit.ts'
 import { go, href } from '../router.ts'
+import { dropRecent } from '../recents.ts'
 import { copyTitle, type SpaceStore } from '../store.ts'
-import { confirmDialog, copyText, EmptyState, IconButton, Menu, recall, remember, toast } from '../ui.tsx'
+import { confirmDialog, copyText, EmptyState, IconButton, Menu, recall, remember, showImage, toast, useMedia } from '../ui.tsx'
+import { DocFiles } from './DocFiles.tsx'
 import { DocHistory } from './DocHistory.tsx'
+import { pickSpace } from './task-actions.tsx'
 import { GrowText, oneLine } from './TaskPanel.tsx'
 import './Docs.css'
 
@@ -37,17 +40,6 @@ function decode(bytes: ArrayBuffer): string {
 }
 const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' })
 
-function useMedia(query: string): boolean {
-  return useSyncExternalStore(
-    (cb) => {
-      const media = matchMedia(query)
-      media.addEventListener('change', cb)
-      return () => media.removeEventListener('change', cb)
-    },
-    () => matchMedia(query).matches,
-  )
-}
-
 /** "14:32" se foi hoje; senão "Ontem" ou a data curta. */
 function formatWhen(iso: string): string {
   const at = new Date(iso)
@@ -62,8 +54,8 @@ export function Docs({ store, docId }: { store: SpaceStore; docId: number | null
   const wide = useMedia('(min-width: 761px) and (min-device-width: 481px) and (min-device-height: 481px)')
   const [busy, setBusy] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
-  // Por título: ordenada por alteração, a lista pularia a cada gravação automática.
-  const sorted = useMemo(() => docs.toSorted((a, b) => collator.compare(a.title, b.title) || a.id - b.id), [docs])
+  // Os fixados primeiro. Depois por título: ordenada por alteração, a lista pularia a cada gravação automática.
+  const sorted = useMemo(() => docs.toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || collator.compare(a.title, b.title) || a.id - b.id), [docs])
   // Filtro por título, sem acento nem caixa. Com poucos docs o campo só ocuparia lugar (e some junto com o filtro).
   const [query, setQuery] = useState('')
   const canFilter = docs.length > 8
@@ -164,7 +156,7 @@ export function Docs({ store, docId }: { store: SpaceStore; docId: number | null
               {shown.map((d) => (
                 <li key={d.id}>
                   <a className="docs-item" href={href({ spaceId, tab: 'docs', itemId: d.id })} aria-current={d.id === docId ? 'page' : undefined}>
-                    <span className="docs-item-title">{d.title}</span>
+                    <span className="docs-item-title">{d.pinned && <Pin size={13} aria-hidden />}{d.title}{d.pinned && <span className="sr-only"> (fixado)</span>}</span>
                     <time className="docs-item-when num" dateTime={d.updated_at}>{formatWhen(d.updated_at)}</time>
                   </a>
                 </li>
@@ -192,7 +184,11 @@ function DocPane({ store, id, wide }: { store: SpaceStore; id: number; wide: boo
       // O doc existe e a lista desta tela não o tem: foi criado em outro aparelho (e aberto pela busca, que pergunta ao
       // servidor). A lista é relida antes de o editor abrir; sem ela, ele daria o doc por excluído e não gravaria.
       if (d && !listed) await store.reload()
-      if (!stale) setDoc(d?.space_id === spaceId ? d : null)
+      if (stale) return
+      // Mudou de espaço: o endereço antigo (link copiado, abertos há pouco) leva ao lugar novo.
+      if (d && d.space_id !== spaceId) return go({ spaceId: d.space_id, tab: 'docs', itemId: id }, { replace: true })
+      if (!d && !listed) void dropRecent({ kind: 'doc', id })
+      setDoc(d)
     })
     return () => {
       stale = true
@@ -270,6 +266,22 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
     conflictRef.current = theirs
     setConflictState(theirs)
   }
+
+  /** Sumiu da lista: antes de dizer que foi excluído, confere se só mudou de espaço em outro aparelho. */
+  const [deleted, setDeleted] = useState(false)
+  useEffect(() => {
+    setDeleted(false)
+    if (!gone || discard.current) return
+    let live = true
+    void store.loadDoc(id).then((d) => {
+      if (!live) return
+      if (d && d.space_id !== spaceId) go({ spaceId: d.space_id, tab: 'docs', itemId: id }, { replace: true })
+      else setDeleted(true)
+    })
+    return () => {
+      live = false
+    }
+  }, [gone])
 
   // Precisa vir antes dos useDraft: ao sair da tela eles gravam o que falta, e save() tem de saber que já não há
   // onde mostrar um conflito.
@@ -400,6 +412,34 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
     go({ spaceId, tab: 'docs' }, { replace: true })
   }
 
+  /** Cópia deste texto, no mesmo espaço. ponytail: as imagens são as do original; excluído de vez, elas somem das duas. */
+  async function duplicate() {
+    const copy = await store.createDoc({ title: `${(title.text.trim() || 'Sem título').slice(0, 290)} (cópia)`, content: content.text })
+    if (!copy) return
+    toast('Doc duplicado.')
+    if (alive.current) go({ spaceId, tab: 'docs', itemId: copy.id })
+  }
+  const move = () => pickSpace({
+    from: spaceId,
+    text: `“${title.text.trim() || 'Sem título'}” vai para o espaço escolhido, com os anexos e o histórico.`,
+    move: async (to) => {
+      // O texto da tela é gravado antes: depois de mudar de espaço, este editor não existe mais.
+      if (!latest.current.clean && getNet().offline) toast('Sem conexão: o doc muda de espaço quando ela voltar.')
+      await Promise.all([title.flush(), content.flush()])
+      if (conflictRef.current || latest.current.gone) return
+      // Conferido agora: num campo pode ter entrado texto enquanto a gravação do outro viajava.
+      if (!title.settled() || !content.settled()) return void toast('O doc não foi movido: ainda há texto não salvo nele. Tente de novo.', 'error')
+      discard.current = true
+      let moved: Promise<unknown>
+      flushSync(() => { moved = store.moveDocToSpace(id, to.id) })
+      if (alive.current) go({ spaceId, tab: 'docs' }, { replace: true })
+      if (await moved!) {
+        toast(`Movido para ${to.name}`, 'info', { action: { label: 'Abrir', run: () => go({ spaceId: to.id, tab: 'docs', itemId: id }) } })
+      }
+    },
+  })
+
+  const [files, setFiles] = useState(false)
   const [history, setHistory] = useState(false)
   function openHistory() {
     // O que está na tela é gravado antes: só o que o servidor já tem fica guardado quando uma versão é restaurada.
@@ -461,13 +501,39 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
     titleInput.current!.select()
   }, [isNew])
 
-  const showPreview = mode !== 'edit'
+  /** Imprimir pede o texto pronto, e não o Markdown: em Editar, a visualização é montada só para o papel. */
+  const [printing, setPrinting] = useState<false | 'menu' | 'navegador'>(false)
+  const showPreview = mode !== 'edit' || printing
   const deferred = useDeferredValue(content.text)
   const html = useMemo(() => ({ __html: showPreview ? renderMarkdown(deferred, { checkable: true }) : '' }), [showPreview, deferred])
   const preview = useRef<HTMLDivElement>(null)
   const refocus = useRef<string>(null)
+  // Ctrl+P: o navegador já está imprimindo, e a visualização tem de estar pronta quando este aviso termina.
+  useEffect(() => {
+    const before = () => flushSync(() => setPrinting((p) => p || 'navegador'))
+    const done = () => setPrinting(false)
+    addEventListener('beforeprint', before)
+    addEventListener('afterprint', done)
+    return () => {
+      removeEventListener('beforeprint', before)
+      removeEventListener('afterprint', done)
+    }
+  }, [])
+  useEffect(() => {
+    if (printing !== 'menu') return
+    let live = true
+    const images = [...(preview.current?.querySelectorAll('img') ?? [])]
+    // decode() busca a imagem mesmo escondida; a que não carregar não segura a impressão.
+    const ready = Promise.all(images.map((i) => ((i.loading = 'eager'), i.decode().catch(() => {}))))
+    void Promise.race([ready, new Promise((r) => setTimeout(r, 8000))]).then(() => live && print())
+    return () => {
+      live = false
+    }
+  }, [printing])
   function onPreviewClick(e: MouseEvent) {
     const box = e.target as HTMLElement
+    // Imagem que é um link segue o link.
+    if (box instanceof HTMLImageElement && !box.closest('a')) return showImage(box.src, box.alt)
     const n = box.dataset.task
     if (n === undefined) return
     // Quem marca a caixa é o texto; ela é redesenhada a partir dele.
@@ -506,6 +572,14 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
           trigger={<MoreHorizontal size={18} />}
           items={[
             { label: 'Histórico', icon: <HistoryIcon size={16} />, disabled: gone, onSelect: openHistory },
+            { label: 'Anexos', icon: <Paperclip size={16} />, disabled: gone, onSelect: () => setFiles(true) },
+            { label: meta?.pinned ? 'Desafixar' : 'Fixar no topo', icon: meta?.pinned ? <PinOff size={16} /> : <Pin size={16} />, disabled: gone, onSelect: () => void store.pinDoc(id, !meta?.pinned) },
+            'separator',
+            { label: 'Duplicar', icon: <CopyPlus size={16} />, onSelect: () => void duplicate() },
+            { label: 'Copiar link', icon: <Link size={16} />, disabled: gone, onSelect: () => void copyText(new URL(href({ spaceId, tab: 'docs', itemId: id }), location.href).href) },
+            { label: 'Mover para outro espaço…', icon: <FolderInput size={16} />, disabled: gone || Boolean(conflict), onSelect: move },
+            'separator',
+            { label: 'Imprimir', icon: <Printer size={16} />, disabled: !content.text.trim(), onSelect: () => setPrinting('menu') },
             { label: 'Baixar .md', icon: <Download size={16} />, onSelect: download },
             'separator',
             { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, disabled: gone, onSelect: remove },
@@ -513,7 +587,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
         />
       </div>
 
-      {(conflict || gone) && (
+      {(conflict || (gone && deleted)) && (
         <div className="docs-notice" role="alert">
           <p>{gone ? 'Este doc foi excluído em outro aparelho.' : 'Este doc foi alterado em outro aparelho.'}</p>
           <div className="docs-notice-actions">
@@ -574,7 +648,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
           aria-label="Texto do doc em Markdown" placeholder="Escreva em Markdown…"
         />
         {showPreview && (
-          <div className="docs-preview" tabIndex={0} role="region" aria-label="Visualização">
+          <div className={mode === 'edit' ? 'docs-preview paper' : 'docs-preview'} tabIndex={0} role="region" aria-label="Visualização">
             {deferred.trim() ? (
               <div ref={preview} className="md" onClick={onPreviewClick} dangerouslySetInnerHTML={html} />
             ) : (
@@ -583,6 +657,7 @@ function Editor({ store, doc, isNew, wide }: { store: SpaceStore; doc: Doc; isNe
           </div>
         )}
       </div>
+      {files && <DocFiles docId={id} content={content.text} onClose={() => setFiles(false)} />}
       {history && (
         <DocHistory docId={id} title={title.text.trim()} onRestore={restoreVersion} onClose={() => setHistory(false)} />
       )}

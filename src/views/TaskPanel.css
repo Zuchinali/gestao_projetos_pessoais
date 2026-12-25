@@ -44,6 +44,12 @@
 .tp-repeat { flex-wrap: wrap; }
 .tp-repeat .input { width: 160px; }
 .tp-value select.input:disabled { border-color: transparent; color: var(--ink-dim); }
+/* Atalhos de prazo e regra da repetição: embaixo do campo, alinhados com o texto dele. */
+.tp-quick { justify-self: start; margin: 0 0 4px 10px; }
+.tp-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 0 0 4px 10px; color: var(--ink-dim); font-size: 13px; }
+.tp-rule label { display: inline-flex; align-items: center; gap: 6px; min-height: var(--tap); }
+.tp-rule .input { width: 64px; }
+.tp-rule-done input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .tp-hint { padding: 0 10px; color: var(--ink-dim); font-size: 12px; }
 .tp-tags { flex-wrap: wrap; }
 .tp-tags .input { flex: 1; width: auto; min-width: 120px; }
@@ -63,6 +69,9 @@
 
 .tp-subs { margin: 0; padding: 0; list-style: none; }
 .tp-subs li { display: flex; align-items: flex-start; border-radius: var(--radius); }
+/* A alça fica estreita para sobrar lugar ao título. touch-action: arrastar por ela não rola a tela. */
+.tp-subs .tp-grip { width: 24px; color: var(--ink-faint); cursor: grab; touch-action: none; }
+.tp-sub-lift { position: relative; z-index: 1; background: var(--bg-raised); outline: 1px solid var(--accent); }
 .tp-check { display: grid; place-items: center; flex: none; width: var(--tap); height: var(--tap); cursor: pointer; }
 .tp-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .tp-sub-title { flex: 1; min-width: 0; }
@@ -123,7 +132,7 @@
   .tp-dep > a:hover, .tp-file-link:hover > .file-name { color: var(--accent); }
   .tp-file-open:hover > img { border-color: var(--accent); }
   .tp-subs li:hover, .tp-desc:hover, .tp-desc-empty:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
-  /* O X da subtarefa só aparece na linha sob o mouse ou com o foco nele. No toque fica sempre à vista. */
+  /* A alça e os botões da subtarefa só aparecem na linha sob o mouse ou com o foco nele. No toque fica sempre à vista. */
   .tp-subs li:not(:hover) .icon-btn:not(:focus-visible) { opacity: 0; }
 }
 /* Apertado, no tom de styles.css: verde só em controle pequeno; na linha da subtarefa, o realce neutro; no resto, o traço. */

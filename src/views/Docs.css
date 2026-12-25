@@ -101,3 +101,29 @@
 */
 .md img { height: auto; border: 1px solid var(--line); }
 .md-noimg { display: inline-block; max-width: 100%; padding: 1px 8px; border: 1px dashed var(--line-strong); border-radius: var(--radius); color: var(--ink-dim); font: 400 0.9em/1.6 var(--font-mono); }
+
+.docs-item-title > svg { margin-right: 5px; vertical-align: -2px; }
+.docs-preview img { cursor: zoom-in; }
+.docs-preview a img { cursor: pointer; }
+
+/* Anexos do doc (DocFiles.tsx). */
+.doc-files { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.doc-files li { display: flex; align-items: center; gap: 10px; }
+.doc-file-view { display: grid; place-items: center; flex: none; width: 48px; height: 48px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: none; color: var(--ink-dim); }
+button.doc-file-view { cursor: zoom-in; }
+.doc-file-view img { width: 100%; height: 100%; object-fit: cover; }
+.doc-file-main { display: grid; flex: 1; min-width: 0; font-size: 13px; }
+
+/* Visualização montada só para imprimir: na tela continua o texto em Markdown. */
+.docs-preview.paper { display: none; }
+/* No papel vai só o doc: título e texto, na versão clara, sem as barras nem a rolagem de cada painel. */
+@media print {
+  :root:has(.docs-doc) { color-scheme: light; }
+  :root:has(.docs-doc), :root:has(.docs-doc) :is(body, #root, .app, .main, .view, .docs, .docs-doc, .docs-panes) { display: block; height: auto; overflow: visible; }
+  :root:has(.docs-doc) :is(.sidebar, .scrim, .skip, .topbar, .bottom-bar, .toasts, .docs-side, .docs-bar, .docs-tools, .docs-notice), .docs-text:has(+ .docs-preview) { display: none; }
+  .docs-preview, .docs-preview.paper { display: block; overflow: visible; border: 0; }
+  .docs-title, .docs-text, .docs-preview { padding-inline: 0; }
+  .docs-title .tp-grow { max-height: none; }
+  .md pre { white-space: pre-wrap; overflow: visible; }
+  .md :is(pre, table, img, blockquote) { break-inside: avoid; }
+}

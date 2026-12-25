@@ -90,7 +90,7 @@ export const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX doc_versions_doc ON doc_versions(doc_id, id);
   `,
-  // Repetição ('', 'day', 'week', 'month', 'year') e dependências (lista JSON de ids de tarefas do mesmo espaço).
+  // Repetição (o formato está em shared/repeat.ts) e dependências (lista JSON de ids de tarefas do mesmo espaço).
   `
   ALTER TABLE tasks ADD COLUMN repeat TEXT NOT NULL DEFAULT '';
   ALTER TABLE tasks ADD COLUMN blocked_by TEXT NOT NULL DEFAULT '[]';
@@ -113,6 +113,11 @@ export const MIGRATIONS: readonly string[] = [
     data BLOB NOT NULL
   ) STRICT;
   CREATE INDEX files_owner ON files(owner_kind, owner_id, deleted_at);
+  `,
+  // Doc fixado no topo da lista e espaço arquivado (sai da barra lateral e da tela Hoje, sem perder nada).
+  `
+  ALTER TABLE docs ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE spaces ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
   `,
 ]
 

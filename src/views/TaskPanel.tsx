@@ -1,22 +1,30 @@
-import { ChevronDown, CircleCheck, File as FileIcon, Flag, MoreHorizontal, Paperclip, Pencil, Plus, Trash2, X } from 'lucide-react'
+import {
+  closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type UniqueIdentifier,
+} from '@dnd-kit/core'
+import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
+import {
+  ArrowUpRight, ChevronDown, CircleCheck, File as FileIcon, Flag, GripVertical, MoreHorizontal, Paperclip, Pencil, Plus, SkipForward, Trash2, X,
+} from 'lucide-react'
 import {
   useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
-  type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent,
+  type ClipboardEvent as PasteEvent, type ComponentProps, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode,
 } from 'react'
-import type { FileInfo, Priority, Repeat, Subtask, Task } from '../../shared/types.ts'
+import { formatRepeat, nextDate, parseRepeat, type Rule, type Unit } from '../../shared/repeat.ts'
+import type { FileInfo, Priority, Subtask, Task } from '../../shared/types.ts'
 import { useNet } from '../api.ts'
 import { candidates, startsBefore } from '../blockers.ts'
-import { formatDate, isOverdue } from '../dates.ts'
+import { addDays, duePatch, dueShortcuts, formatDate, formatDue, isOverdue, toDay, today } from '../dates.ts'
 import { useDraft, type DraftState } from '../draft.ts'
 import { fileUrl, formatSize, isImage, listFiles, removeFile, uploadFile } from '../files.ts'
 import { renderMarkdown } from '../markdown.ts'
 import { mdArea } from '../md-area.ts'
-import { toggleTask } from '../md-edit.ts'
+import { pastedItems, toggleTask } from '../md-edit.ts'
 import { putBack, seen } from '../order.ts'
-import { href, useRoute } from '../router.ts'
+import { go, href, useRoute } from '../router.ts'
 import type { SpaceStore } from '../store.ts'
-import { announce, colorVar, Dialog, IconButton, Menu, PRIORITIES, REPEATS, SaveState, toast } from '../ui.tsx'
-import { taskActions } from './task-actions.tsx'
+import { announce, colorVar, Dialog, IconButton, Menu, PRIORITIES, SaveState, toast } from '../ui.tsx'
+import { setDue, taskActions } from './task-actions.tsx'
 import './TaskPanel.css'
 
 export const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ')
@@ -130,9 +138,8 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
 
   // O servidor recusa início depois do prazo: o campo que não foi mexido acompanha, na mesma gravação.
   const setStart = (v: string | null) =>
-    void store.updateTask(task.id, { start_date: v, ...(v && task.due_date && v > task.due_date && { due_date: v }) })
-  const setDue = (v: string | null) =>
-    void store.updateTask(task.id, { due_date: v, ...(v && task.start_date && v < task.start_date && { start_date: v }) })
+    void store.changeDates(task.id, { start_date: v, ...(v && task.due_date && v > task.due_date && { due_date: v }) })
+  const saveDue = (v: string | null) => void store.changeDates(task.id, duePatch(task, v))
 
   // Ao fechar, o Dialog devolve o foco a quem abriu. Mas "Concluir" ou trocar de coluna refaz o cartão no Quadro, e
   // um clique no corpo do cartão não deixa foco nenhum: aí o foco iria para o começo da página. Vai para o cartão.
@@ -213,7 +220,18 @@ export function TaskPanel({ store, task, onClose }: { store: SpaceStore; task: T
             />
           </div>
           <DateField label="Início" value={task.start_date} onSave={setStart} />
-          <DateField label="Prazo" value={task.due_date} onSave={setDue} late={isOverdue(task, status)} />
+          <DateField label="Prazo" value={task.due_date} onSave={saveDue} late={isOverdue(task, status)} />
+          <span />
+          <div className="segments tp-quick" role="group" aria-label="Atalhos de prazo">
+            {dueShortcuts(task.due_date).map(({ label, date }) => (
+              <button
+                key={label} type="button" aria-pressed={task.due_date === date} disabled={task.id < 0}
+                onClick={() => { if (task.due_date !== date) void setDue(store, task, date) }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <RepeatField store={store} task={task} />
           <Tags store={store} task={task} />
         </div>
@@ -313,27 +331,85 @@ function DateField({ label, value, onSave, late }: {
   )
 }
 
-/** Só com prazo: sem ele o campo fica desligado e diz por quê. Tirar o prazo já volta a "Não repete" (a store cuida). */
+const UNITS: [value: Unit | '', label: string, many: string][] = [
+  ['', 'Não repete', ''], ['day', 'Todo dia', 'dias'], ['workday', 'Dias úteis', ''], ['week', 'Toda semana', 'semanas'], ['month', 'Todo mês', 'meses'],
+  ['year', 'Todo ano', 'anos'],
+]
+/**
+ * Só com prazo: sem ele o campo fica desligado e diz por quê. Tirar o prazo já volta a "Não repete" (a store cuida).
+ * Repetindo, aparecem embaixo o intervalo ("a cada 3 meses"), de onde ele conta e "Pular esta vez".
+ */
 function RepeatField({ store, task }: { store: SpaceStore; task: Task }) {
   const id = useId()
   const off = !task.due_date
+  const rule = parseRepeat(task.repeat)
+  const save = (next: Rule | null) => void store.updateTask(task.id, { repeat: next ? formatRepeat(next) : '' })
+  // O número fica como foi digitado; só grava quando é um intervalo possível.
+  const [every, setEvery] = useState('')
+  useEffect(() => setEvery(String(rule?.every ?? 1)), [rule?.every])
+
+  /** A data vai para a próxima da série, sem concluir nem criar outra tarefa; o início anda junto. */
+  function skip() {
+    const due = nextDate(task.due_date!, formatRepeat({ ...rule!, fromDone: false }), today())
+    const start = task.start_date && addDays(task.start_date, toDay(due) - toDay(task.due_date!))
+    void store.changeDates(task.id, { start_date: start, due_date: due }, `Pulada: agora vence ${formatDue(due).toLowerCase()}`)
+  }
   return (
     <>
       <label className="tp-label" htmlFor={id}>Repetir</label>
       <div className="tp-value tp-repeat">
         <select
-          id={id} className="input" value={task.repeat} disabled={off} aria-describedby={off ? `${id}-hint` : undefined}
-          onChange={(e) => void store.updateTask(task.id, { repeat: e.target.value as Repeat })}
+          id={id} className="input" value={rule?.unit ?? ''} disabled={off} aria-describedby={off ? `${id}-hint` : undefined}
+          onChange={(e) => save(e.target.value ? { unit: e.target.value as Unit, every: 1, fromDone: rule?.fromDone ?? false } : null)}
         >
-          {REPEATS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+          {UNITS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         {off && <span id={`${id}-hint`} className="tp-hint">Para repetir, defina um prazo.</span>}
       </div>
+      {rule && !off && (
+        <>
+          <span />
+          <div className="tp-rule">
+            {rule.unit !== 'workday' && (
+              <>
+                <label>
+                  a cada{' '}
+                  <input
+                    type="number" className="input" min={1} max={99} value={every}
+                    onChange={(e) => {
+                      setEvery(e.target.value)
+                      const n = Number(e.target.value)
+                      if (Number.isInteger(n) && n >= 1 && n <= 99 && n !== rule.every) save({ ...rule, every: n })
+                    }}
+                    onBlur={() => setEvery(String(rule.every))}
+                  />{' '}
+                  {UNITS.find(([u]) => u === rule.unit)![2]}
+                </label>
+                <label className="tp-rule-done">
+                  <input type="checkbox" checked={rule.fromDone} onChange={(e) => save({ ...rule, fromDone: e.target.checked })} />
+                  Contar da conclusão
+                </label>
+              </>
+            )}
+            <button type="button" className="btn" onClick={skip}><SkipForward size={16} /> Pular esta vez</button>
+          </div>
+        </>
+      )}
     </>
   )
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/** As etiquetas de `tags` mais as de `raw` (separadas por vírgula), com a grafia que o espaço já usa: "casa" vira "Casa". */
+export function addTags(tags: string[], raw: string, known: string[]): string[] {
+  const next = [...tags]
+  for (const piece of raw.split(',')) {
+    const tag = piece.trim().slice(0, 40).trim()
+    if (tag && !next.some((t) => same(t, tag))) next.push(known.find((k) => same(k, tag)) ?? tag)
+  }
+  return next.slice(0, Math.max(tags.length, 30)) // o servidor aceita até 30
+}
 
 function Tags({ store, task }: { store: SpaceStore; task: Task }) {
   const id = useId()
@@ -348,12 +424,7 @@ function Tags({ store, task }: { store: SpaceStore; task: Task }) {
 
   function add(raw: string) {
     setText('')
-    const next = [...tags]
-    for (const piece of raw.split(',')) {
-      const tag = piece.trim().slice(0, 40).trim()
-      // Reaproveita a grafia que o espaço já usa: "casa" vira "Casa".
-      if (tag && !next.some((t) => same(t, tag))) next.push(known.find((k) => same(k, tag)) ?? tag)
-    }
+    const next = addTags(tags, raw, known)
     if (next.length > tags.length) save(next)
   }
 
@@ -420,7 +491,31 @@ function Tags({ store, task }: { store: SpaceStore; task: Task }) {
   )
 }
 
+/** O limite do servidor. */
+const MAX_SUBTASKS = 500
+
+/** A linha da subtarefa. Só a alça arrasta: no resto dela o toque marca, edita ou rola a tela. */
+function SubtaskRow({ subtask, children }: { subtask: Subtask; children: ReactNode }) {
+  const { setNodeRef, setActivatorNodeRef, attributes, listeners, transform, transition, isDragging } =
+    useSortable({ id: subtask.id, attributes: { roleDescription: 'subtarefa' } })
+  return (
+    <li
+      ref={setNodeRef} className={isDragging ? 'tp-sub-lift' : undefined}
+      style={{ transform: CSS.Translate.toString(transform && { ...transform, x: 0 }), transition }}
+    >
+      <IconButton
+        ref={setActivatorNodeRef} {...attributes} {...listeners} label={`Mover subtarefa ${subtask.title}`} title="Arraste para mudar a ordem"
+        className="tp-grip"
+      >
+        <GripVertical size={16} />
+      </IconButton>
+      {children}
+    </li>
+  )
+}
+
 function Subtasks({ store, task }: { store: SpaceStore; task: Task }) {
+  const route = useRoute()
   const [text, setText] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
   // A lista vai inteira a cada gravação: parte sempre da mais nova, mesmo antes de a tela redesenhar.
@@ -456,13 +551,72 @@ function Subtasks({ store, task }: { store: SpaceStore; task: Task }) {
     })
   }
 
+  // crypto.randomUUID não existe em http sem TLS; aqui basta ser único dentro da tarefa.
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2)
+
+  /** A linha vai sair: o foco passa para a vizinha, em vez de se perder. */
+  function focusNear(button: HTMLElement) {
+    const row = button.closest('li')
+    const near = row?.nextElementSibling ?? row?.previousElementSibling
+    requestAnimationFrame(() => near?.querySelector<HTMLElement>('.tp-sub-title button')?.focus({ preventScroll: true }))
+  }
+
+  /** "Virar tarefa": nasce na coluna desta (ou, se ela já foi concluída, na primeira que não é), e a subtarefa sai. */
+  async function promote(s: Subtask) {
+    const { statuses } = store.data
+    const here = statuses.find((x) => x.id === task.status_id)
+    const status = here && !here.done ? here : (statuses.find((x) => !x.done) ?? statuses[0]!)
+    const before = latest.current
+    if (!before.some((x) => x.id === s.id)) return // segundo toque no mesmo botão
+    order.current = seen(order.current, before.map((x) => x.id))
+    const creating = store.createTask({ status_id: status.id, title: s.title })
+    // Sai já, sem esperar a resposta: sem conexão, as duas gravações ficam na fila, nesta ordem.
+    void save((list) => list.filter((x) => x.id !== s.id))
+    const rest = latest.current
+    const created = await creating
+    if (!created) {
+      if (!alive.current) void store.updateTask(task.id, { subtasks: before }, { subtasks: rest })
+      else void save((list) => putBack(list, s, order.current, (x) => x.id), false)
+      return
+    }
+    toast(`Virou tarefa em ${status.name}`, 'info', { action: { label: 'Abrir', run: () => go({ ...route, itemId: created.id }) } })
+  }
+
+  /** Lista colada: uma subtarefa por linha. */
+  function paste(e: PasteEvent<HTMLInputElement>) {
+    const items = pastedItems(e.clipboardData.getData('text'))
+    if (items.length < 2) return
+    e.preventDefault()
+    const room = Math.max(0, MAX_SUBTASKS - latest.current.length)
+    if (items.length > room) toast(`Cabem ${MAX_SUBTASKS} subtarefas: ${items.length - room} ficaram de fora.`, 'error')
+    if (!room) return
+    void save((list) => [...list, ...items.slice(0, room).map((s) => ({ ...s, id: newId() }))])
+    announce(`${Math.min(room, items.length)} subtarefas adicionadas`)
+  }
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+  const spot = (id: UniqueIdentifier | undefined) => task.subtasks.findIndex((s) => s.id === id) + 1
+  function onDragEnd({ active, over }: DragEndEvent) {
+    const [from, to] = [spot(active.id) - 1, spot(over?.id) - 1]
+    // Sem `base`: a junção do servidor manteria a ordem dele.
+    if (to >= 0 && from !== to) void save((list) => arrayMove(list, from, to), false)
+  }
+  // Por announce() e não pela região do dnd-kit, que fica fora da janela e por isso não é lida com ela aberta.
+  const announcements: Announcements = {
+    onDragStart: ({ active }) => void announce(`Você pegou a subtarefa ${spot(active.id)}.`),
+    onDragOver: ({ over }) => void (over && announce(`Posição ${spot(over.id)} de ${total}`)),
+    onDragEnd: ({ over }) => void announce(over ? `Solta na posição ${spot(over.id)} de ${total}` : 'Solta.'),
+    onDragCancel: () => void announce('Arraste cancelado.'),
+  }
+
   async function add() {
     const title = text.trim()
     setText('')
     if (!title) return
-    // crypto.randomUUID não existe em http sem TLS; aqui basta ser único dentro da tarefa.
-    const id = Date.now().toString(36) + Math.random().toString(36).slice(2)
-    if (!(await save((list) => [...list, { id, title, done: false }]))) setText((t) => (t.trim() ? `${title} ${t}` : title))
+    if (!(await save((list) => [...list, { id: newId(), title, done: false }]))) setText((t) => (t.trim() ? `${title} ${t}` : title))
   }
 
   const total = task.subtasks.length
@@ -478,9 +632,14 @@ function Subtasks({ store, task }: { store: SpaceStore; task: Task }) {
           </>
         )}
       </div>
+      <DndContext
+        sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
+        accessibility={{ announcements, screenReaderInstructions: { draggable: 'Aperte Espaço para pegar, use as setas e aperte Espaço para soltar. Esc cancela.' } }}
+      >
+      <SortableContext items={task.subtasks} strategy={verticalListSortingStrategy}>
       <ul className="tp-subs">
         {task.subtasks.map((s) => (
-          <li key={s.id}>
+          <SubtaskRow key={s.id} subtask={s}>
             <label className="tp-check">
               <input type="checkbox" checked={s.done} aria-label={s.title} onChange={(e) => patch(s.id, { done: e.target.checked })} />
             </label>
@@ -497,14 +656,22 @@ function Subtasks({ store, task }: { store: SpaceStore; task: Task }) {
                 <button type="button" className={s.done ? 'tp-sub-done' : ''} title="Editar" onClick={() => setEditing(s.id)}>{s.title}</button>
               )}
             </div>
-            <IconButton label={`Excluir subtarefa ${s.title}`} onClick={() => remove(s.id)}><X size={16} /></IconButton>
-          </li>
+            <IconButton
+              label={`Virar tarefa: ${s.title}`} title="Virar tarefa" disabled={task.id < 0}
+              onClick={(e) => { focusNear(e.currentTarget); void promote(s) }}
+            >
+              <ArrowUpRight size={16} />
+            </IconButton>
+            <IconButton label={`Excluir subtarefa ${s.title}`} onClick={(e) => { focusNear(e.currentTarget); remove(s.id) }}><X size={16} /></IconButton>
+          </SubtaskRow>
         ))}
       </ul>
+      </SortableContext>
+      </DndContext>
       <div className="tp-add">
         <Plus size={16} aria-hidden />
         <input
-          className="input" aria-label="Nova subtarefa" placeholder="Adicionar subtarefa" value={text} maxLength={500} enterKeyHint="next"
+          className="input" aria-label="Nova subtarefa" placeholder="Adicionar subtarefa" title="Cole uma lista para criar várias de uma vez" onPaste={paste} value={text} maxLength={500} enterKeyHint="next"
           onChange={(e) => setText(e.target.value)}
           onBlur={(e) => { if (!leftWindow(e)) void add() }}
           onKeyDown={(e) => {

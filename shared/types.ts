@@ -1,4 +1,8 @@
-export type Space = { id: number; name: string; color: string; icon: string; position: number }
+export type Space = {
+  id: number; name: string; color: string; icon: string; position: number
+  /** Fora da barra lateral e da tela Hoje; continua inteiro, e a busca o acha. */
+  archived: boolean
+}
 
 export type Status = {
   id: number
@@ -52,19 +56,27 @@ export type FileInfo = {
   created_at: string
 }
 
-/** De quanto em quanto tempo a tarefa repete; '' = não repete. */
-export type Repeat = '' | 'day' | 'week' | 'month' | 'year'
+/** De quanto em quanto tempo a tarefa repete; '' = não repete. O formato ('week', 'month:3', 'week:2@done') está em repeat.ts. */
+export type Repeat = string
 
-/** Resposta de uma gravação que concluiu tarefas que repetem: `next` traz as próximas, que o servidor acabou de criar. */
-export type WithNext<T> = T & { next?: Task[] }
+/**
+ * Resposta de uma gravação que concluiu tarefas. `next`: as próximas das que repetem, que o servidor acabou de criar.
+ * `freed`: os títulos das que só esperavam por ela e agora podem começar.
+ */
+export type WithNext<T> = T & { next?: Task[]; freed?: string[] }
 
 /** Tarefa na tela "Hoje": com o nome do espaço, a coluna e a primeira coluna concluída do espaço (null se não há). */
-export type AgendaItem = Task & { space: string; status: { name: string; color: string }; done_status_id: number | null }
-/** Tarefas com prazo de todos os espaços: `overdue`, `today` e `week` (amanhã até hoje + 7) são as não concluídas, por
- * prazo, prioridade e título; `done` são as concluídas nos últimos 7 dias, da mais recente à mais antiga, até 50. */
-export type Agenda = { overdue: AgendaItem[]; today: AgendaItem[]; week: AgendaItem[]; done: AgendaItem[] }
+export type AgendaItem = Task & {
+  space: string; status: { name: string; color: string }; done_status_id: number | null
+  /** Espera por outra tarefa ainda não concluída. */
+  blocked: boolean
+}
+/** Tarefas de todos os espaços não arquivados: `overdue`, `today` e `week` (amanhã até hoje + 7) são as não concluídas, por
+ * prazo, prioridade e título; `starts` são as que começam hoje e não vencem hoje (não se repetem em `week`); `done` são
+ * as concluídas nos últimos 7 dias, da mais recente à mais antiga, até 50. */
+export type Agenda = { overdue: AgendaItem[]; today: AgendaItem[]; starts: AgendaItem[]; week: AgendaItem[]; done: AgendaItem[] }
 
-export type DocMeta = { id: number; space_id: number; title: string; updated_at: string; rev: number }
+export type DocMeta = { id: number; space_id: number; title: string; updated_at: string; rev: number; /** No topo da lista. */ pinned: boolean }
 export type Doc = DocMeta & { content: string }
 
 export type Bookmark = {

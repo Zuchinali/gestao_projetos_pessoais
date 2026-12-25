@@ -263,3 +263,15 @@ export function toUrl(input: string): string | null {
   if (!hasScheme && (url.username || !/\.|^localhost$/.test(url.hostname))) return null
   return url.href
 }
+
+/**
+ * As linhas coladas no campo de subtarefa, uma por item: sai o marcador de lista ("- ", "* ", "1. ") e a caixa ("[x] "),
+ * que diz se já está feita. Linha vazia não conta.
+ */
+export function pastedItems(clip: string): { title: string; done: boolean }[] {
+  return clip.split(/\r?\n/).flatMap((line) => {
+    const [, box, text] = /^\s*(?:(?:[-*+•]|\d+[.)])\s+)?(?:\[([ xX])\]\s+)?(.*)$/.exec(line)!
+    const title = text!.trim().slice(0, 500)
+    return title ? [{ title, done: Boolean(box?.trim()) }] : []
+  })
+}

@@ -12,8 +12,12 @@ import { openDb } from '../../server/db.ts'
 import { addDays, today } from '../../src/dates.ts'
 
 const PASSWORD = randomBytes(12).toString('hex')
+/** Quanto esperar por algo na tela. O padrão é folgado; E2E_ESPERA=2500 encurta quando se procura o que quebrou. */
+const WAIT = Number(process.env.E2E_ESPERA) || 10_000
 const A = 'Pintar a sala'
 const B = 'Comprar tinta'
+/** O aviso de que há gravações esperando a conexão. */
+const PENDING = /^Sem conexão\. \d+ alteraç(ão|ões) para enviar\.$/
 
 let reason = ''
 async function launch(): Promise<Browser | null> {
@@ -42,7 +46,7 @@ before(async () => {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   page = await context.newPage()
-  page.setDefaultTimeout(10_000)
+  page.setDefaultTimeout(WAIT)
   // Recarregar com gravação ainda na fila faz o navegador perguntar se pode sair: aqui pode.
   page.on('dialog', (d) => void d.accept())
 })
@@ -65,10 +69,10 @@ async function serverTitles(column: string): Promise<string[]> {
 
 /** Repete até dar um valor verdadeiro; falha depois de 10 s. Confere o servidor sem espera fixa. */
 async function until<T>(what: string, fn: () => Promise<T>): Promise<NonNullable<T>> {
-  for (const end = Date.now() + 10_000; ; await sleep(50)) {
+  for (const end = Date.now() + WAIT; ; await sleep(50)) {
     const value = await fn()
     if (value) return value
-    assert.ok(Date.now() < end, `Esperei 10 s por: ${what}`)
+    assert.ok(Date.now() < end, `Esperei demais por: ${what}`)
   }
 }
 /** Faz a ação e espera a resposta do servidor à gravação que ela dispara. */
@@ -184,7 +188,7 @@ test('sem conexão, o título editado fica guardado e chega ao servidor quando e
   await context.setOffline(true)
   await field.fill(title)
   await field.press('Enter')
-  await panel.getByText('Sem conexão. Salvo assim que voltar.').waitFor()
+  await panel.getByText(PENDING).waitFor()
   assert.equal(await serverTask(title), undefined)
   await context.setOffline(false)
   await until('o título novo no servidor', () => serverTask(title))
@@ -216,13 +220,13 @@ async function sameSession(options: BrowserContextOptions = {}) {
   const other = await browser!.newContext(options)
   await other.addCookies(await context.cookies())
   const p = await other.newPage()
-  p.setDefaultTimeout(10_000)
+  p.setDefaultTimeout(WAIT)
   return p
 }
 
 test('abrir sem sessão mostra a tela de senha e nunca o app vazio; senha errada marca o campo e devolve o foco', opts, async () => {
   const p = await (await browser!.newContext()).newPage()
-  p.setDefaultTimeout(10_000)
+  p.setDefaultTimeout(WAIT)
   // Roda antes dos scripts da página e anota se a moldura do app chegou a ser desenhada, nem que por um instante.
   await p.addInitScript(() => {
     new MutationObserver(() => {
@@ -342,7 +346,7 @@ const E = 'Medir o rodapé'
 const COPY = `${C} (cópia)`
 const dialog = (name: string) => page.getByRole('dialog', { name, exact: true })
 const search = () => page.getByRole('search', { name: 'Filtrar tarefas' })
-const filterField = () => search().getByRole('searchbox', { name: 'Filtrar tarefas por título' })
+const filterField = () => search().getByRole('searchbox', { name: 'Filtrar tarefas' })
 const clearFilter = () => search().getByRole('button', { name: 'Limpar' }).click()
 const cards = () => page.locator('[aria-roledescription="cartão"]')
 const toastText = (text: string) => page.locator('.toasts').getByText(text)
@@ -552,7 +556,8 @@ test('descrição da tarefa: digitar "- item" e Enter continua a lista', opts, a
 
 // Fase 3 da rodada 2 (encontrar e não perder). Continuam no espaço "Casa", no quadro: A fazer [B, D, C, E], Concluído [A2],
 // o doc "Ata" e nenhum bookmark. O espaço "Obra" tem só a cópia. Cada cenário deixa a lixeira vazia.
-const spaceLink = (name: string) => page.getByRole('navigation', { name: 'Espaços' }).getByRole('link', { name, exact: true })
+/** O link do espaço na barra; quando há atrasadas, o nome dele também diz quantas. */
+const spaceLink = (name: string) => page.getByRole('navigation', { name: 'Espaços' }).getByRole('link', { name: new RegExp(`^${name}(\\s*\\d+ atrasadas?)?$`) })
 const menuItem = (name: string) => page.getByRole('menuitem', { name, exact: true })
 /** O botão do aviso "<label> · Desfazer" (ou "· Abrir"). */
 const toastButton = (label: string, name = 'Desfazer') => page.locator('.toast', { hasText: label }).getByRole('button', { name })
@@ -676,7 +681,7 @@ test('Ctrl+K abre a busca: parte do título, sem o acento, acha a tarefa e Enter
 
   await page.keyboard.press('Control+k')
   await focused(field)
-  for (const label of ['Casa', 'Obra', 'Nova tarefa', 'Novo doc', 'Trocar tema', 'Atalhos']) await option(label).waitFor()
+  for (const label of ['Casa', 'Obra', 'Nova tarefa', 'Novo doc', 'Trocar tema', 'Atalhos']) await option(label).last().waitFor()
   await option('Lixeira').click()
   await page.getByRole('heading', { name: 'Lixeira', level: 1 }).waitFor()
   assert.ok(page.url().endsWith('#/lixeira'))
@@ -736,7 +741,7 @@ test('excluir sem conexão e "Desfazer" ainda sem conexão: quando ela volta, a 
     await menuItem('Excluir').click()
     await card(E).waitFor({ state: 'detached' })
     // A exclusão tentou sair e não saiu: só então a tela sabe que está sem conexão.
-    await page.getByText('Sem conexão. Salvo assim que voltar.').waitFor()
+    await page.getByText(PENDING).waitFor()
     await toastButton('Tarefa excluída').click()
     await toastText('Sem conexão: o item volta quando ela voltar. Se o app fechar antes, ele fica na Lixeira.').waitFor()
     assert.equal((await serverTask(E)).id, was.id)
@@ -1203,7 +1208,7 @@ test('lembrete do dia: numa janela nova, com tarefa atrasada, aparece "… · Ve
     await todaySection(p, 'Atrasadas').getByText('Atrasada · Ontem').waitFor()
 
     const again = await p.context().newPage()
-    again.setDefaultTimeout(10_000)
+    again.setDefaultTimeout(WAIT)
     await again.goto(base)
     // O número na barra lateral prova que a agenda já foi lida: é nessa leitura que o lembrete sairia.
     await until('o contador na barra lateral', async () => (await navCount(again)) === 1 + agenda.today.length)
@@ -1452,7 +1457,7 @@ function serverDown(on: boolean) {
   if (on) server.closeAllConnections()
 }
 const titlesOf = (p: Page) => p.locator('[aria-roledescription="cartão"]').allInnerTexts()
-const offlineNote = (p: Page, text = 'Sem conexão') => p.locator('.save-state.offline', { hasText: text }).first()
+const offlineNote = (p: Page, text: string | RegExp = 'Sem conexão') => p.locator('.save-state.offline', { hasText: text }).first()
 /** Nem a página nem o service worker alcançam o servidor (o segundo endereço não está guardado: o worker o pediria à rede). */
 const cutOff = async (p: Page) =>
   assert.deepEqual(await p.evaluate(() => Promise.all(['/api/spaces', '/theme.js?agora'].map((u) => fetch(u).then(() => 'veio', () => 'sem rede')))), ['sem rede', 'sem rede'])
@@ -1460,9 +1465,16 @@ const cutOff = async (p: Page) =>
 test('abrir sem conexão: depois de uma visita, recarregar sem rede abre o app com o quadro guardado e o aviso "Sem conexão"; um doc nunca aberto neste aparelho diz isso em vez de carregar para sempre, e abre sozinho quando a conexão volta', opts, async () => {
   const NEVER = 'Lista de compras'
   const { statuses } = await space()
-  await elsewhere('POST', 'docs', { space_id: statuses[0].space_id, title: NEVER, content: 'Rolo, bandeja e fita.' })
+  const never = await elsewhere('POST', 'docs', { space_id: statuses[0].space_id, title: NEVER, content: 'Rolo, bandeja e fita.' })
   const p = await visited()
   try {
+    // O app copia os docs para o aparelho sozinho. Aqui a cópia deste é apagada, como se não tivesse dado tempo.
+    const path = `/api/docs/${never.id}`
+    await p.evaluate(() => dispatchEvent(new Event('focus')))
+    await until('a cópia automática do doc', () => guarded(p, path, 'bandeja'))
+    await p.evaluate(async (path) => {
+      for (const name of await caches.keys()) await (await caches.open(name)).delete(path)
+    }, path)
     const before = await titlesOf(p)
     assert.ok(before.length > 3)
     await p.context().setOffline(true)
@@ -1507,7 +1519,7 @@ test('editar sem conexão e recarregar ainda sem conexão: a edição continua n
     const field = panel.getByLabel('Título', { exact: true })
     await field.fill(NOW)
     await field.press('Enter')
-    await panel.getByText('Sem conexão. Salvo assim que voltar.').waitFor()
+    await panel.getByText(PENDING).waitFor()
     await panel.getByRole('button', { name: 'Fechar' }).click()
     // O que a tela mostra é guardado no aparelho por trás: quem recarrega um instante antes de isso terminar não conta.
     await until('a edição guardada no aparelho', () => guarded(p, `/api/spaces/${task.space_id}`, `"${NOW}"`))
@@ -1515,7 +1527,7 @@ test('editar sem conexão e recarregar ainda sem conexão: a edição continua n
     await shown(NOW).waitFor()
     await cutOff(p)
     assert.equal(await p.getByRole('button', { name: WAS, exact: true }).count(), 0)
-    await offlineNote(p, 'Sem conexão. Salvo assim que voltar.').waitFor()
+    await offlineNote(p, PENDING).waitFor()
     assert.equal(inDb(), WAS)
   } finally {
     serverDown(false)

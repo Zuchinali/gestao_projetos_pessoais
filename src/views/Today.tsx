@@ -1,35 +1,57 @@
-import { Bell, CalendarCheck, CalendarDays, Check } from 'lucide-react'
+import { Bell, CalendarCheck, CalendarDays, Check, Clock } from 'lucide-react'
 import { useRef, useState } from 'react'
 import type { Agenda, AgendaItem } from '../../shared/types.ts'
-import { formatDue } from '../dates.ts'
+import { dayTitle, dueShortcuts, formatDue, today } from '../dates.ts'
 import { askNotifications, notifyPermission, remind } from '../reminders.ts'
 import { href } from '../router.ts'
-import { announce, colorVar, EmptyState, IconButton, PRIORITIES, RepeatMark } from '../ui.tsx'
+import { announce, BlockedBadge, colorVar, Dialog, EmptyState, Field, IconButton, Menu, PRIORITIES, RepeatMark } from '../ui.tsx'
 import { PriorityFlag } from './TaskPanel.tsx'
 import './Today.css'
 
-const SECTIONS: [key: keyof Agenda, title: string][] = [
-  ['overdue', 'Atrasadas'],
-  ['today', 'Hoje'],
-  ['week', 'Próximos 7 dias'],
-  ['done', 'Concluídas na semana'],
-]
+type Section = { key: keyof Agenda; title: string; items: AgendaItem[] }
+/** As listas na ordem da tela; os próximos 7 dias viram uma seção por dia. */
+function sections(agenda: Agenda): Section[] {
+  // O servidor repete na semana as que começam hoje.
+  const week = agenda.week.filter((t) => !agenda.starts.some((s) => s.id === t.id))
+  const days = [...new Set(week.map((t) => t.due_date!))]
+  const list: Section[] = [
+    { key: 'overdue', title: 'Atrasadas', items: agenda.overdue },
+    { key: 'today', title: 'Hoje', items: agenda.today },
+    { key: 'starts', title: 'Começam hoje', items: agenda.starts },
+    ...days.map((day): Section => ({ key: 'week', title: dayTitle(day), items: week.filter((t) => t.due_date === day) })),
+    { key: 'done', title: 'Concluídas na semana', items: agenda.done },
+  ]
+  return list.filter((s) => s.items.length > 0)
+}
 const titleOf = (item: AgendaItem) => item.title.trim() || 'Sem título'
 
 /**
  * A tela #/hoje: as tarefas com prazo de todos os espaços, do que já passou ao que vem nos próximos dias, e o que foi
- * concluído na semana. `complete` é o de useAgenda (store.ts): tira a linha e mostra "Concluída · Desfazer".
+ * concluído na semana. `complete` e `postpone` são os de useAgenda (store.ts): tiram a linha e mostram o aviso com
+ * "Desfazer".
  */
-export function Today({ agenda, complete }: { agenda: Agenda; complete: (item: AgendaItem) => unknown }) {
+export function Today({ agenda, complete, postpone }: {
+  agenda: Agenda; complete: (item: AgendaItem) => unknown; postpone: (item: AgendaItem, day: string) => unknown
+}) {
   const root = useRef<HTMLDivElement>(null)
   const [permission, setPermission] = useState(notifyPermission)
 
-  function finish(item: AgendaItem) {
-    // A linha vai sumir: o foco passa para o botão da vizinha (ou para a tela), em vez de cair no começo da página.
-    const buttons = [...root.current!.querySelectorAll<HTMLElement>('button.today-check')]
+  /** A tarefa que espera a data de "Escolher data…". */
+  const [picking, setPicking] = useState<AgendaItem | null>(null)
+
+  /** A linha vai sumir: o foco passa para o mesmo botão da vizinha (ou para a tela), em vez de cair no começo da página. */
+  function focusNeighbour(item: AgendaItem, button: string) {
+    const buttons = [...root.current!.querySelectorAll<HTMLElement>(button)]
     const i = buttons.findIndex((b) => b.closest(`[data-row="${item.id}"]`))
     const next = buttons[i + 1] ?? buttons[i - 1] ?? root.current
     setTimeout(() => next?.focus())
+  }
+  function later(item: AgendaItem, day: string) {
+    focusNeighbour(item, 'button.today-later')
+    postpone(item, day)
+  }
+  function finish(item: AgendaItem) {
+    focusNeighbour(item, 'button.today-check')
     announce(`Concluída: ${titleOf(item)}`)
     complete(item)
   }
@@ -43,7 +65,7 @@ export function Today({ agenda, complete }: { agenda: Agenda; complete: (item: A
     if (answer === 'granted') remind(agenda.overdue.length, agenda.today.length)
   }
 
-  const shown = SECTIONS.filter(([key]) => agenda[key].length > 0)
+  const shown = sections(agenda)
   return (
     <div ref={root} className="today" tabIndex={-1}>
       {permission && (
@@ -56,11 +78,11 @@ export function Today({ agenda, complete }: { agenda: Agenda; complete: (item: A
         </header>
       )}
       {shown.length === 0 && <EmptyState icon={<CalendarCheck size={24} />} title="Nada para hoje." />}
-      {shown.map(([key, heading]) => (
-        <section key={key}>
-          <h2 className="prompt">{heading} <span className="num">{agenda[key].length}</span></h2>
+      {shown.map(({ key, title: heading, items }) => (
+        <section key={heading}>
+          <h2 className="prompt">{heading} <span className="num">{items.length}</span></h2>
           <ul className="today-list">
-            {agenda[key].map((item) => {
+            {items.map((item) => {
               const title = titleOf(item)
               const priority = PRIORITIES.find((p) => p.value === item.priority)!.label
               return (
@@ -89,14 +111,54 @@ export function Today({ agenda, complete }: { agenda: Agenda; complete: (item: A
                         <span><PriorityFlag value={item.priority} /><span className="sr-only">Prioridade: </span>{priority}</span>
                       )}
                       <RepeatMark repeat={item.repeat} />
+                      {key !== 'done' && item.blocked && <BlockedBadge />}
                     </div>
                   </div>
+                  {key !== 'done' && (
+                    <Menu
+                      label={`Adiar ${title}`} className="icon-btn today-later" trigger={<Clock size={16} />}
+                      items={[
+                        // "Hoje" não adia nada. Na que está aqui por começar hoje, o que anda é o início.
+                        ...dueShortcuts(key === 'starts' ? item.start_date : item.due_date).slice(1).map(({ label, date }) => ({
+                          label, disabled: key !== 'starts' && date === item.due_date, onSelect: () => later(item, date),
+                        })),
+                        { label: 'Escolher data…', onSelect: () => setPicking(item) },
+                      ]}
+                    />
+                  )}
                 </li>
               )
             })}
           </ul>
         </section>
       ))}
+      {picking && (
+        <PickDay
+          item={picking} onClose={() => setPicking(null)}
+          onPick={(day) => {
+            setPicking(null)
+            later(picking, day)
+          }}
+        />
+      )}
     </div>
+  )
+}
+
+function PickDay({ item, onPick, onClose }: { item: AgendaItem; onPick: (day: string) => void; onClose: () => void }) {
+  const [day, setDay] = useState('')
+  return (
+    <Dialog title="Adiar para" onClose={onClose}>
+      <form className="dialog-body" style={{ padding: 0 }} onSubmit={(e) => { e.preventDefault(); if (day) onPick(day) }}>
+        <p className="muted">{titleOf(item)}</p>
+        <Field label="Nova data">
+          <input type="date" className="input" min={today()} max="9999-12-31" required data-autofocus value={day} onChange={(e) => setDay(e.target.value)} />
+        </Field>
+        <footer className="dialog-foot">
+          <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+          <button className="btn btn-primary" disabled={!day}>Adiar</button>
+        </footer>
+      </form>
+    </Dialog>
   )
 }

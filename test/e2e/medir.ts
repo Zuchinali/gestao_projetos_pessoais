@@ -255,7 +255,7 @@ try {
   const [teclas, limpar]: Medida[][] = [[], []]
   let sobraram = 0
   for (let i = 0; i < 5; i++) {
-    await page.getByRole('searchbox', { name: 'Filtrar tarefas por título' }).focus()
+    await page.getByRole('searchbox', { name: 'Filtrar tarefas' }).focus()
     teclas.push(...(await vezes(letras.length, (n) => page.keyboard.press(letras[n]!))))
     sobraram = await page.locator('.bd-card').count()
     limpar.push(await medir(() => page.getByRole('button', { name: 'Limpar' }).click()))

@@ -31,7 +31,7 @@ function banco() {
 test('agenda vazia', () => {
   const { agenda, espaco } = banco()
   espaco('Casa').nova('sem prazo', null)
-  assert.deepEqual(agenda(), { overdue: [], today: [], week: [], done: [] })
+  assert.deepEqual(agenda(), { overdue: [], today: [], starts: [], week: [], done: [] })
 })
 
 test('faixas: atrasadas, hoje, próximos 7 dias e concluídas na semana, de todos os espaços', () => {
@@ -58,6 +58,7 @@ test('faixas: atrasadas, hoje, próximos 7 dias e concluídas na semana, de todo
   assert.deepEqual(titulos(agenda()), {
     overdue: ['atrasada há muito', 'atrasada de ontem'],
     today: ['de hoje', 'de hoje, em andamento'],
+    starts: [],
     week: ['de amanhã', 'daqui a 7 dias'],
     done: ['concluída agora, com prazo vencido', 'concluída há 3 dias, sem prazo', 'concluída há quase 7 dias'],
   })
@@ -92,7 +93,7 @@ test('cada item é a tarefa inteira, com espaço, coluna e a primeira coluna con
   call('DELETE', `tasks/${sumiu.id}`)
   assert.deepEqual(agenda().today, [{
     ...t, blocked_by: [bloqueia.id],
-    space: 'Casa', status: { name: 'A fazer', color: '#64748b' }, done_status_id: casa.colunas[2],
+    space: 'Casa', status: { name: 'A fazer', color: '#64748b' }, done_status_id: casa.colunas[2], blocked: true,
   }])
 
   // A primeira concluída é a da esquerda no quadro, não a mais antiga.
@@ -128,7 +129,7 @@ test('o hoje é o do aparelho (X-Today), quando está perto do servidor', () => 
   casa.nova('de hoje', HOJE)
   casa.nova('de amanhã', dia(1))
   casa.nova('daqui a 8 dias', dia(8))
-  const vazia = { overdue: [], today: [], week: [], done: [] }
+  const vazia = { overdue: [], today: [], starts: [], week: [], done: [] }
   assert.deepEqual(titulos(agenda()), { ...vazia, today: ['de hoje'], week: ['de amanhã'] })
   assert.deepEqual(titulos(agenda(dia(1))), { ...vazia, overdue: ['de hoje'], today: ['de amanhã'], week: ['daqui a 8 dias'] })
   assert.deepEqual(titulos(agenda(dia(-1))), { ...vazia, week: ['de hoje', 'de amanhã'] })
