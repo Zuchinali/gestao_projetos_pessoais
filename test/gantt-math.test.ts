@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fromDay, toDay } from '../src/dates.ts'
 import {
-  barBox, diffDates, dragPatch, headerSegments, isMilestone, MILESTONE, outside, taskSpan, timeRange, weekday,
+  barBox, diffDates, dragPatch, headerSegments, isMilestone, linkRoutes, LINK_IN, LINK_OUT, MILESTONE, outside, taskSpan, timeRange,
+  weekday, type Bar,
 } from '../src/gantt-math.ts'
 
 const both = { start_date: '2026-12-10', due_date: '2026-12-12' }
@@ -130,4 +131,108 @@ test('cabeçalho: segmentos cobrem a faixa inteira e viram no mês, no ano e na 
   // Ano bissexto.
   assert.equal(headerSegments(span('2028-01-01', '2029-01-01'), 'month').major[0]!.days, 366)
   assert.equal(headerSegments(span('2028-02-01', '2028-03-01'), 'month').minor[0]!.days, 29)
+})
+
+// Linhas de dependência. Zoom Semana (16 px por dia): a barra do dia a ao dia b ocupa de 16a + 1 a 16(b + 1) - 1.
+// `cost`: o peso de cruzar o desenho (a barra esconde a linha; o losango, não).
+const bar = (row: number, a: number, b: number) => ({ row, cost: 1, box: { left: a * 16 + 1, width: (b - a + 1) * 16 - 2 } })
+const marco = (row: number, dia: number) => ({ row, cost: 3, box: { left: (dia + 0.5) * 16 - MILESTONE / 2, width: MILESTONE } })
+const fim = (b: Bar) => b.box.left + b.box.width + LINK_OUT
+const antes = (b: Bar) => b.box.left - 1 - LINK_IN
+
+test('dependência com espaço entre as barras: um cotovelo só, descendo logo depois do fim da bloqueadora', () => {
+  const [a, b] = [bar(0, 1, 3), bar(1, 6, 8)]
+  assert.deepEqual(linkRoutes([{ from: a, to: b }], [a, b]), [{ out: fim(a), x: fim(a) }])
+  // Antes do título ao lado da barra, que começa 12 px depois dela (.gantt-aside em Gantt.css).
+  assert.ok(LINK_OUT + 0.5 < 12)
+})
+
+test('dependência sem espaço (a bloqueada começa antes de a bloqueadora terminar): desce antes do início da bloqueada', () => {
+  const [a, b] = [bar(0, 2, 9), bar(1, 4, 5)]
+  assert.deepEqual(linkRoutes([{ from: a, to: b }], [a, b]), [{ out: fim(a), x: antes(b) }])
+})
+
+test('duas linhas diferentes não descem pela mesma coluna; as que saem da mesma bloqueadora dividem o tronco', () => {
+  // C e D começam no mesmo dia, cada uma bloqueada por uma tarefa: a coluna antes delas seria a mesma.
+  const [a, b, c, d] = [bar(0, 2, 9), bar(1, 6, 8), bar(2, 4, 5), bar(3, 4, 6)]
+  const bars = [a, b, c, d]
+  const [ac, bd] = linkRoutes([{ from: a, to: c }, { from: b, to: d }], bars)
+  assert.equal(ac!.x, antes(c))
+  assert.ok(Math.abs(bd!.x - ac!.x) >= 4, 'a segunda linha fica a pelo menos 4 px da primeira')
+  assert.ok(bd!.x < antes(d), 'deslocada para antes da bloqueada, e não para cima da barra dela')
+  // A mesma entrada dá sempre a mesma saída.
+  assert.deepEqual(linkRoutes([{ from: a, to: c }, { from: b, to: d }], bars), [ac, bd])
+  // Mesma bloqueadora para as duas: um tronco só.
+  const [x, y] = linkRoutes([{ from: a, to: c }, { from: a, to: d }], bars)
+  assert.equal(x!.x, y!.x)
+  // Trechos que não se encontram na vertical podem usar a mesma coluna: A para B (linhas 0 e 1) e C para D (2 e 3).
+  const [p, q, r, s] = [bar(0, 2, 9), bar(1, 4, 5), bar(2, 2, 9), bar(3, 4, 5)]
+  const [pq, rs] = linkRoutes([{ from: p, to: q }, { from: r, to: s }], [p, q, r, s])
+  assert.equal(pq!.x, rs!.x)
+})
+
+/**
+ * Algum trecho vertical de uma linha fica em cima (a menos de 4 px) do de outra bloqueadora? Conta a descida e, quando a
+ * linha desvia, o toco de saída: da barra da bloqueadora até a borda da linha dela, na coluna `out` (Links, em Gantt.tsx).
+ */
+function sobrepostas(links: { from: Bar; to: Bar }[]): boolean {
+  const trechos = linkRoutes(links, links.flatMap((l) => [{ ...l.from, cost: 1 }, { ...l.to, cost: 1 }])).flatMap(({ out, x }, i) => {
+    const { from, to } = links[i]!
+    const borda = from.row + Math.sign(to.row - from.row) * 0.5
+    const trecho = (x: number, a: number, b: number) => ({ x, from, top: Math.min(a, b), bottom: Math.max(a, b) })
+    return x === out ? [trecho(x, from.row, to.row)] : [trecho(out, from.row, borda), trecho(x, borda, to.row)]
+  })
+  return trechos.some((p) => trechos.some((q) => p.from !== q.from && Math.abs(p.x - q.x) < 4 && p.top < q.bottom && q.top < p.bottom))
+}
+
+test('duas bloqueadoras que terminam no mesmo dia: a de cima desvia da saída da de baixo, e nenhum trecho vertical de uma fica em cima do da outra', () => {
+  const [a, b, c, d] = [bar(0, 1, 3), bar(1, 2, 3), bar(2, 8, 9), bar(3, 8, 9)]
+  const links = [{ from: a, to: c }, { from: b, to: d }]
+  const [ac, bd] = linkRoutes(links, [a, b, c, d])
+  // Se a de cima descesse logo depois da barra, a de baixo teria de desviar, e o toco de saída dela (que não muda de
+  // coluna) ficaria em cima da descida da outra: leria-se que a de cima bloqueia as duas.
+  assert.equal(ac!.out, fim(a))
+  assert.equal(ac!.x, antes(c))
+  assert.deepEqual(bd, { out: fim(b), x: fim(b) })
+  assert.equal(sobrepostas(links), false)
+  // Em qualquer ordem, com as bloqueadas trocadas e com as bloqueadoras em linhas não vizinhas.
+  assert.equal(sobrepostas([...links].reverse()), false)
+  assert.equal(sobrepostas([{ from: a, to: d }, { from: b, to: c }]), false)
+  const [e, f, g, h] = [bar(0, 1, 3), bar(2, 1, 3), bar(3, 6, 8), bar(4, 6, 8)]
+  assert.equal(sobrepostas([{ from: e, to: g }, { from: f, to: h }]), false)
+  // Dois títulos no caminho, cobrindo toda coluna de desvio: cruzar os dois pesa menos que descer por cima da saída da
+  // outra bloqueadora.
+  const titulo = (row: number) => ({ row, cost: 2, box: { left: 72, width: 60 } })
+  const [i, j, k, l] = [bar(0, 1, 3), bar(3, 1, 3), bar(4, 8, 9), bar(5, 8, 9)]
+  const [ik, jl] = linkRoutes([{ from: i, to: k }, { from: j, to: l }], [i, titulo(1), titulo(2), j, k, l])
+  assert.equal(ik!.x, antes(k))
+  assert.deepEqual(jl, { out: fim(j), x: fim(j) })
+})
+
+test('a linha desvia de marco e de barra de outra tarefa quando há coluna livre; sem coluna livre, fica com a que cruza menos', () => {
+  // O marco do dia 3 fica bem na coluna de antes da bloqueada (que começa no dia 4).
+  const [a, m, b] = [bar(0, 2, 9), marco(1, 3), bar(2, 4, 5)]
+  const [desvio] = linkRoutes([{ from: a, to: b }], [a, m, b])
+  assert.ok(desvio!.x <= m.box.left - 3, 'passa à esquerda do losango, com folga')
+  assert.ok(desvio!.x > antes(b) - 8 * 4, 'sem ir longe')
+  // Uma barra larga no caminho não tem como ser contornada: fica a coluna de sempre (o desenho passa por baixo dela).
+  const larga = bar(1, 0, 9)
+  assert.deepEqual(linkRoutes([{ from: a, to: b }], [a, larga, b]), [{ out: fim(a), x: antes(b) }])
+  // Sem coluna limpa, passar por baixo de uma barra pesa menos que riscar um losango: entre a barra dos dias 0 a 2 e o
+  // marco do dia 3, vai pela barra.
+  const [curta, m3] = [bar(1, 0, 2), marco(2, 3)]
+  const [porBaixo] = linkRoutes([{ from: a, to: { ...b, row: 3 } }], [a, curta, m3, { ...b, row: 3 }])
+  assert.ok(porBaixo!.x < m3.box.left - 3 && porBaixo!.x > curta.box.left, 'por baixo da barra, sem tocar no losango')
+  // Barra em linha que a descida não atravessa não conta.
+  const fora = bar(3, 0, 9)
+  assert.deepEqual(linkRoutes([{ from: a, to: b }], [a, b, fora]), [{ out: fim(a), x: antes(b) }])
+  // Com espaço entre as barras e um marco bem na coluna da saída: desce perto da bloqueada.
+  const [c, m2, d] = [bar(0, 1, 3), marco(1, 4), bar(2, 8, 9)]
+  assert.deepEqual(linkRoutes([{ from: c, to: d }], [c, m2, d]), [{ out: fim(c), x: antes(d) }])
+})
+
+test('bloqueada acima da bloqueadora: a linha sobe, com as mesmas regras', () => {
+  const [b, m, a] = [bar(0, 4, 5), marco(1, 3), bar(2, 2, 9)]
+  const [sobe] = linkRoutes([{ from: a, to: b }], [b, m, a])
+  assert.ok(sobe!.x <= m.box.left - 3)
 })

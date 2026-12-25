@@ -71,8 +71,7 @@ const GAP = 5000
 export function useAgendaCount(): { count: number; day: string } {
   const [state, setState] = useState(() => ({ count: 0, day: today() }))
   const [asked, setAsked] = useState(0)
-  const { pending, offline, locked } = useNet()
-  const idle = pending === 0
+  const ready = useNet((n) => n.pending === 0 && !n.offline && !n.locked)
   const last = useRef(0)
 
   useEffect(() => {
@@ -96,7 +95,7 @@ export function useAgendaCount(): { count: number; day: string } {
   // Com gravação na fila a resposta já nasceria velha; sem conexão ou sem sessão, read() ficaria esperando a cada pedido.
   // Quando a fila esvazia, a conexão volta ou a senha entra, o estado da rede muda e a leitura é feita.
   useEffect(() => {
-    if (!idle || offline || locked) return
+    if (!ready) return
     let live = true
     const timer = setTimeout(async () => {
       last.current = Date.now()
@@ -111,7 +110,7 @@ export function useAgendaCount(): { count: number; day: string } {
       live = false
       clearTimeout(timer)
     }
-  }, [idle, offline, locked, asked])
+  }, [ready, asked])
 
   return state
 }

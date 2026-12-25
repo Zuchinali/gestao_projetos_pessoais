@@ -182,7 +182,7 @@ function DocPane({ store, id, wide }: { store: SpaceStore; id: number; wide: boo
   const { spaceId } = store
   const loadDoc = useRef(store.loadDoc)
   const listed = store.data.docs.some((d) => d.id === id)
-  const { offline } = useNet()
+  const offline = useNet((n) => n.offline)
   useEffect(() => {
     let stale = false
     void loadDoc.current(id).then(async (d) => {

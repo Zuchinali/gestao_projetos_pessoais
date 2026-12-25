@@ -137,7 +137,8 @@
   .gantt-edge[data-edge='end']::after { inset: 11px 3px 11px auto; }
 }
 
-.gantt-aside { position: absolute; max-width: 280px; padding-left: 8px; overflow: hidden; color: var(--ink); font: 400 12px/1.5 var(--font-mono); text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+/* O título ao lado da barra. O respiro antes dele é onde a linha de dependência desce (LINK_OUT em gantt-math.ts), com folga para o texto. */
+.gantt-aside { position: absolute; max-width: 280px; padding-left: 12px; overflow: hidden; color: var(--ink); font: 400 12px/1.5 var(--font-mono); text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 .gantt-aside.done, .gantt-aside.pending { color: var(--ink-dim); }
 
 /* A seta da borda: a barra desta linha está fora da tela (ou além da faixa desenhada) para aquele lado. */

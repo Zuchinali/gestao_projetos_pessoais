@@ -144,6 +144,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
   .menu-item.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
 }
 .menu-check { margin-left: auto; }
+/* Rótulo de um grupo de itens do menu ("Etiqueta", "Prioridade"). */
+.menu-group { padding: 6px 9px 2px; color: var(--ink-dim); font: 400 12px/1.5 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
 
 .dialog { width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); padding: 0; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-raised); color: var(--ink); }
 .dialog::backdrop { background: rgb(0 0 0 / 0.5); }
@@ -182,6 +184,8 @@ textarea.input { resize: vertical; line-height: 1.5; }
 .toast-error { border-color: var(--danger); color: var(--danger); font-weight: 500; }
 .toast > span { min-width: 0; overflow-wrap: anywhere; }
 .toast-action { border-color: transparent; color: var(--accent); font-weight: 600; }
+/* "Texto · Ação": o ponto entre o aviso e o botão dele. É enfeite: o "/ ''" o tira do leitor de tela. */
+.toast > span:has(+ .toast-action)::after { content: '·' / ''; margin-left: 14px; color: var(--ink-dim); font-weight: 700; }
 
 .empty { display: grid; justify-items: center; align-content: center; gap: 10px; min-height: 320px; padding: 32px 20px; text-align: center; color: var(--ink-dim); }
 .empty h2 { color: var(--ink); font-size: 20px; text-wrap: balance; }

@@ -1,56 +1,562 @@
 # Projetos
 
-Gestão de projetos enxuta para uma pessoa: cada **Espaço** tem Quadro (Kanban), Gantt, Docs em Markdown e Bookmarks.
+Ferramenta pessoal de gestão de projetos, para uma pessoa só. Cada **Espaço** tem um Quadro (Kanban), um Gantt, Docs em
+Markdown e Bookmarks. Roda no seu computador, guarda tudo num arquivo só e abre no navegador, no computador e no celular.
 
-## Rodar no seu PC
+O que dá para fazer:
 
-Precisa do Node 24 ou mais novo.
+- **Quadro**: colunas, cartões que você arrasta, filtros por texto, etiqueta, prioridade e prazo.
+- **Gantt**: as mesmas tarefas no tempo, com dependências ("bloqueada por") e marcos.
+- **Docs**: textos em Markdown, com histórico de versões.
+- **Bookmarks**: links guardados, com busca.
+- **Tela Hoje e lembretes**: o que está atrasado, o que vence hoje e nos próximos 7 dias.
+- **Tarefas que repetem**: todo dia, semana, mês ou ano.
+- **Anexos**: arquivos e imagens nas tarefas e nos docs.
+- **Busca em tudo** com Ctrl+K.
+- **Lixeira de 30 dias**, com "Desfazer" na hora de excluir.
+- **Instalar como app** e abrir sem conexão.
+- **Temas claro e escuro**.
 
-1. `npm install`
-2. Copie `.env.example` para `.env` e preencha `APP_PASSWORD`.
-3. `npm run build`
-4. `npm start` e abra http://localhost:3000
+## Começar
 
-Para mexer no código, rode `npm run dev:api` e `npm run dev` em dois terminais e abra http://localhost:5173.
-Testes: `npm test`.
+Você precisa do **Node 24** ou mais novo. Para conferir a versão instalada:
 
-Visual: design system "zuchinali", com versões Clara e Escura. Cores, fontes e as regras de uso ficam no topo de
-`src/styles.css`; as cores de espaços e colunas, em `COLORS` (`src/ui.tsx`).
+```
+node --version
+```
 
-## Publicar
+Abra um terminal na pasta do projeto e siga os passos.
 
-Qualquer hospedagem que rode um `Dockerfile` e ofereça disco persistente serve (Railway, Fly.io, um VPS).
+1. Instale o que o projeto usa:
 
-1. Crie o serviço a partir desta pasta; o `Dockerfile` é detectado sozinho.
-2. Crie um **volume montado em `/data`**. Sem ele, os dados somem a cada publicação.
-3. Defina a variável `APP_PASSWORD` com uma senha longa.
-   Num servidor seu atrás do nginx, ponha também `proxy_set_header X-Real-IP $remote_addr;` no nginx e
-   `CLIENT_IP_HEADER=x-real-ip` no app: o limite de tentativas de senha passa a valer por visitante. Railway e Fly são
-   detectados sozinhos.
-4. Use HTTPS (Railway e Fly já dão) e só uma instância: o SQLite não é compartilhado entre várias.
+   ```
+   npm install
+   ```
 
-Verificação de saúde: `/healthz`.
+2. Crie o arquivo de configuração, copiando o modelo:
 
-## Dados
+   ```
+   copy .env.example .env
+   ```
 
-- Tudo fica num arquivo SQLite (`DB_PATH`). **Baixar backup**, na barra lateral, gera uma cópia íntegra.
-- Para restaurar: pare o servidor, apague `projetos.db-wal` e `projetos.db-shm`, ponha o backup no lugar de `projetos.db` e inicie.
-- Trocar `APP_PASSWORD` desconecta todos os aparelhos.
+3. Abra o arquivo `.env` no Bloco de Notas e escreva a sua senha depois de `APP_PASSWORD=`.
+   Use **12 caracteres ou mais**. Com menos de 8 o servidor não sobe. De 8 a 11 ele sobe, mas mostra um aviso.
+   Em produção (quando existe a variável `NODE_ENV=production`, como no Docker) o mínimo é 12.
+   Não use o caractere `#` na senha: o que vem depois dele é ignorado. Se quiser usar, escreva a senha entre aspas.
 
-## O que saber antes de usar
+4. Compile a tela:
 
-- Alterações feitas sem conexão ficam guardadas no navegador e são enviadas quando ela volta, mesmo se a aba fechar.
-  Abrir o app, porém, exige conexão.
-- Se a mesma tarefa mudar em dois aparelhos, etiquetas e subtarefas são juntadas e as duas versões da descrição ficam
-  no texto. Nos docs, você escolhe qual versão fica.
-- No Gantt, arrastar é só com o mouse. No toque, toque na tarefa para mudar as datas.
+   ```
+   npm run build
+   ```
 
-## Como está organizado
+5. Suba o servidor:
+
+   ```
+   npm start
+   ```
+
+6. Abra http://localhost:3000 no navegador e entre com a senha.
+
+Quando o servidor sobe, ele escreve uma linha parecida com esta:
+
+```
+Projetos em http://localhost:3000 | banco C:\Projetos\plat_projetos\data\projetos.db (esquema v6) | 42 tarefa(s)
+```
+
+Para parar o servidor, aperte Ctrl+C na janela dele.
+
+Se aparecer "A porta 3000 já está em uso por outro programa", o app já está aberto em outra janela ou outro programa usa
+a porta. Feche o outro, ou escolha outra porta no `.env` (por exemplo `PORT=3001`).
+
+### O que dá para configurar no `.env`
+
+| Variável | Para que serve | Se você não definir |
+|---|---|---|
+| `APP_PASSWORD` | A senha de entrada. | O servidor não sobe. |
+| `PORT` | A porta do endereço. | `3000` |
+| `DB_PATH` | Onde fica o arquivo do banco de dados. | `data/projetos.db` |
+| `BACKUP_DIR` | Onde ficam os backups automáticos. | Pasta `backups` ao lado do banco. |
+| `NODE_ENV` | Com o valor `production`, exige senha de 12 e a pasta do banco já criada. | Modo de uso em casa. |
+| `CLIENT_IP_HEADER` | Só quando há um proxy na frente do app: o cabeçalho com o endereço de quem acessa. | Em casa, deixe sem. |
+
+## Atualizar
+
+1. Pare o servidor (Ctrl+C na janela dele).
+
+2. Baixe a versão nova do código. Se a pasta está ligada a um repositório remoto do git:
+
+   ```
+   git pull
+   ```
+
+3. Instale o que mudou:
+
+   ```
+   npm install
+   ```
+
+4. Compile a tela de novo:
+
+   ```
+   npm run build
+   ```
+
+5. Suba o servidor:
+
+   ```
+   npm start
+   ```
+
+O banco de dados se atualiza sozinho quando o servidor sobe. Se a versão nova muda o formato do banco, o servidor guarda
+antes uma cópia inteira dele, na mesma pasta, com um nome como `projetos.antes-v6-20261225103000000.db`. O número depois
+de `antes-v` é a versão para a qual o banco foi atualizado; o resto é a data e a hora (no horário UTC). Ficam as 3
+cópias mais novas.
+
+Se uma aba do app estiver aberta durante a atualização, ela mostra o aviso "Nova versão disponível · Recarregar".
+
+Se você abrir um banco mais novo com um código mais antigo, o servidor não sobe e avisa: "Este banco é de uma versão
+mais nova do app". Nada é alterado. Atualize o código e suba de novo.
+
+## Deixar rodando
+
+O servidor fica ligado enquanto a janela do terminal estiver aberta. Fechar a janela desliga o app.
+
+O jeito mais simples é deixar a janela aberta e minimizada.
+
+Para o app subir sozinho quando você entra no Windows:
+
+1. Abra o Bloco de Notas e escreva estas duas linhas. Troque o caminho se a sua pasta for outra.
+
+   ```
+   cd /d C:\Projetos\plat_projetos
+   npm start
+   ```
+
+2. Salve como `projetos.bat` (no Bloco de Notas, escolha "Todos os arquivos" no tipo).
+3. Aperte Win+R, digite `shell:startup` e aperte Enter. Abre a pasta de inicialização do Windows.
+4. Mova o `projetos.bat` para essa pasta.
+
+Na próxima vez que você entrar no Windows, uma janela preta abre sozinha: é o servidor. Pode minimizar, mas não feche.
+
+O que acontece quando o PC reinicia:
+
+- O servidor desliga junto. Os dados não se perdem: estão no arquivo do banco.
+- Sem o `projetos.bat`, o app só volta quando você rodar `npm start` de novo.
+- Com o `projetos.bat`, o app volta quando você entra no Windows (não antes do login).
+- Ao subir, o servidor faz o backup do dia, se ainda não existe.
+- O que você alterou no navegador com o servidor desligado fica guardado no navegador e é enviado quando ele volta.
+- Com o PC desligado ou dormindo, o celular não alcança o app.
+
+## No celular, antes de publicar
+
+Dá para usar no celular sem publicar na internet, desde que ele esteja **na mesma rede Wi-Fi** do computador.
+
+1. No computador, com o servidor rodando, descubra o endereço do computador na rede:
+
+   ```
+   ipconfig
+   ```
+
+   Procure a linha "Endereço IPv4". É algo como `192.168.0.10`.
+
+2. No celular, abra o navegador e digite esse endereço com a porta, por exemplo `http://192.168.0.10:3000`.
+3. Entre com a mesma senha.
+
+Na primeira vez, o Windows pode perguntar se o Node pode aceitar conexões da rede. Permita em redes privadas.
+O endereço do computador pode mudar quando o roteador reinicia; se o app parar de abrir no celular, confira o `ipconfig`.
+
+**Aviso honesto.** Os navegadores só liberam alguns recursos em endereços `https://` ou em `localhost`. Pelo endereço da
+rede local (`http://192.168...`), estas três coisas **não funcionam**:
+
+- instalar como app;
+- abrir sem conexão;
+- notificações do navegador.
+
+Pelo mesmo motivo, no celular o app não guarda a última tela para abrir na hora: ele sempre busca os dados no servidor.
+
+O resto funciona: Quadro, Gantt (segure a barra com o dedo para mover), Docs, Bookmarks, anexos, busca, lixeira, tela
+Hoje e o lembrete que aparece dentro do app. Se a conexão cair com o app aberto, o que você alterar fica guardado e é
+enviado quando ela voltar.
+
+No computador, em `http://localhost:3000`, as três coisas funcionam. Para instalar, use a opção de instalar do próprio
+navegador.
+
+Pela rede local a conversa entre o celular e o computador não é cifrada. Use só na rede da sua casa, não em Wi-Fi público.
+
+## Esqueci a senha
+
+A senha fica no arquivo `.env`, na pasta do projeto, na linha `APP_PASSWORD=`.
+
+1. Abra o `.env` no Bloco de Notas. Você pode ler a senha ali, ou trocar por outra.
+   Não use o caractere `#` na senha: o que vem depois dele é ignorado. Se quiser usar, escreva a senha entre aspas.
+2. Se trocou, salve, pare o servidor (Ctrl+C) e suba de novo:
+
+   ```
+   npm start
+   ```
+
+Trocar a senha **encerra todas as sessões abertas**: todo aparelho precisa entrar de novo com a senha nova.
+Sem trocar a senha, uma sessão dura 180 dias.
+
+Depois de 10 senhas erradas em 15 minutos, o app responde "Muitas tentativas. Espere 15 minutos." Reiniciar o servidor
+zera essa contagem.
+
+## Backups e restaurar
+
+Tudo fica num arquivo só: `data/projetos.db`. Os anexos ficam dentro dele.
+
+### Backup automático
+
+- O servidor faz **uma cópia por dia**: ao subir e, se ele fica sempre ligado, em até uma hora depois que o dia vira.
+- As cópias ficam em `data/backups`, com nomes como `projetos-2026-12-25.db`.
+- Ficam as **14 mais novas**. As mais antigas são apagadas.
+- Para guardar em outro lugar, defina `BACKUP_DIR` no `.env` com o caminho da pasta.
+- Cada cópia é conferida antes de valer. Se a conferência falha, ela é descartada e o servidor avisa no terminal.
+
+Três coisas para saber:
+
+- **Os backups levam os anexos.** Cada cópia tem o tamanho do banco inteiro, então a pasta de backups chega a ocupar
+  até 14 vezes o tamanho do banco. Com muitos anexos, ela cresce junto.
+- **O backup do dia é do começo do dia.** O que você fizer depois só entra na cópia do dia seguinte.
+- **Os backups ficam no mesmo disco do banco.** Se o disco estragar, vão os dois. De vez em quando, copie um backup
+  para outro lugar (um pendrive, uma pasta sincronizada), ou aponte `BACKUP_DIR` para outro disco.
+
+### Baixar backup
+
+Na barra lateral do app, **Baixar backup** baixa uma cópia do banco como ele está agora, com o nome
+`projetos-AAAA-MM-DD.db`. Use antes de qualquer coisa arriscada.
+
+### Restaurar
+
+Restaurar troca o banco atual por um backup. O estado atual é guardado antes, então dá para voltar atrás.
+
+1. **Pare o servidor** (Ctrl+C na janela dele). Sempre faça isso primeiro.
+
+2. Rode o comando com o caminho do backup:
+
+   ```
+   npm run restaurar -- data/backups/projetos-2026-12-20.db
+   ```
+
+3. Leia a resposta. Se deu certo, ela diz "Banco restaurado" e onde ficou o estado anterior, num arquivo como
+   `data/projetos.antes-de-restaurar-2026-12-25-1543.db`.
+
+4. Suba o servidor:
+
+   ```
+   npm start
+   ```
+
+O comando recusa, sem alterar nada, quando:
+
+- o app está aberto ("O app está aberto: feche-o e rode de novo.");
+- o arquivo não existe, não é um banco íntegro ou não é um backup deste app;
+- o backup é de uma versão mais nova do app.
+
+Para **desfazer** uma restauração, restaure o arquivo `antes-de-restaurar` do mesmo jeito. Espere um minuto entre duas
+restaurações: o nome da cópia leva a hora e o minuto, e a segunda é recusada se o nome já existir.
+
+O comando descobre se o app está aberto perguntando na porta do `.env` (ou na 3000). Se o app estiver rodando em outra
+porta, ele não percebe. Por isso o passo 1 vale sempre.
+
+### As cópias "antes-v" e "antes-de-restaurar"
+
+- `projetos.antes-v<N>-<data e hora>.db`: feita pelo servidor antes de atualizar o banco para a versão N (veja
+  "Atualizar"). Ficam as 3 mais novas. Dá para restaurar uma delas com `npm run restaurar`; ao subir, o servidor
+  atualiza o banco de novo.
+- `projetos.antes-de-restaurar-<data>-<hora>.db`: feita pelo `npm run restaurar`. Nenhuma é apagada sozinha. Apague à
+  mão as que não precisar mais.
+
+## Lixeira
+
+- Excluir uma tarefa, um doc, um bookmark ou uma coluna vazia não pede confirmação. O item vai para a lixeira e aparece
+  o aviso "Tarefa excluída · Desfazer" por 8 segundos.
+- Excluir um espaço pede confirmação e diz o que vai junto (tarefas, docs e bookmarks). Ele também vai para a lixeira.
+- Excluir uma coluna com tarefas pergunta antes para qual coluna elas vão. Nesse caso não há "Desfazer".
+- A tela **Lixeira**, na barra lateral, mostra o que foi excluído. Cada item tem "Restaurar" e "Excluir de vez".
+- Os itens ficam **30 dias**. Depois disso são apagados de vez, sozinhos. A limpeza roda de hora em hora, sempre depois
+  do backup do dia.
+- "Esvaziar lixeira" apaga tudo de uma vez, para sempre.
+- Item de um espaço que também foi excluído só volta depois de restaurar o espaço.
+- Tarefa restaurada cuja coluna não existe mais volta para a primeira coluna.
+
+O que acontece com os **anexos**:
+
+- Quando uma tarefa ou um doc vai para a lixeira, os anexos continuam guardados e voltam junto ao restaurar.
+- Os anexos só são apagados de vez quando o dono sai da lixeira de vez (30 dias, "Excluir de vez" ou "Esvaziar lixeira").
+- Um anexo removido sozinho mostra "Anexo removido · Desfazer" e também some de vez depois de 30 dias.
+- Enquanto um anexo ocupa espaço na lixeira, ele continua contando no tamanho do banco e dos backups.
+
+## Atalhos de teclado
+
+Aperte `?` no app para ver esta lista. Os atalhos de uma tecla só valem quando o cursor não está num campo de texto.
+
+**Em qualquer tela**
+
+| Tecla | O que faz |
+|---|---|
+| `1` `2` `3` `4` | Quadro, Gantt, Docs e Bookmarks |
+| `H` | Hoje: o que está atrasado e o que vence nos próximos dias |
+| `N` | Nova tarefa |
+| `Ctrl` + `K` | Buscar em tudo, ir para um espaço ou rodar uma ação |
+| `/` | Filtrar as tarefas; nos Docs e nos Bookmarks, buscar; sem campo na tela, buscar em tudo |
+| `T` | No Gantt, ir para hoje |
+| `?` | Abrir a lista de atalhos |
+
+**Quadro, com o foco num cartão**
+
+| Tecla | O que faz |
+|---|---|
+| Setas | Andar de cartão em cartão |
+| `Enter` | Abrir a tarefa |
+| `Espaço` | Pegar o cartão: as setas levam, Espaço solta |
+| `Esc` | Cancelar o arraste |
+
+**Gantt, com o foco numa barra**
+
+| Tecla | O que faz |
+|---|---|
+| Setas laterais | Mover a barra 1 dia |
+| `Shift` + setas | Mudar a duração |
+| `Enter` | Abrir a tarefa |
+
+`1` a `4`, `N` e `T` precisam de um espaço aberto.
+
+## Docker (opcional)
+
+Você não precisa do Docker para usar o app. Esta parte serve para ensaiar, no seu computador, o app rodando dentro de
+um contêiner. Os comandos abaixo foram ensaiados no PowerShell.
+
+O contêiner guarda os dados num **volume** próprio do Docker, separado da pasta `data`. Ele começa vazio: não enxerga
+os dados do app que você roda com `npm start`.
+
+1. Construa a imagem. Os testes rodam dentro da construção; se algum falhar, a imagem não sai.
+
+   ```
+   docker build -t projetos .
+   ```
+
+2. Guarde a senha numa variável do terminal. Troque o texto entre aspas pela sua senha, com 12 caracteres ou mais.
+
+   ```
+   $env:APP_PASSWORD = 'escreva aqui a sua senha'
+   ```
+
+3. Suba o contêiner:
+
+   ```
+   docker run -d --name projetos --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 -p 3000:3000 -v projetos-dados:/data -e APP_PASSWORD projetos
+   ```
+
+4. Confira se está saudável. A resposta esperada é `healthy`, em poucos segundos.
+
+   ```
+   docker inspect projetos --format '{{.State.Health.Status}}'
+   ```
+
+5. Veja o que o servidor escreveu:
+
+   ```
+   docker logs projetos
+   ```
+
+6. Abra http://localhost:3000.
+
+Se a porta 3000 já estiver em uso pelo app normal, troque o primeiro número, por exemplo `-p 3001:3000`, e abra
+http://localhost:3001. Para o contêiner contar os dias no horário do Brasil (o backup do dia usa isso), acrescente
+`-e TZ=America/Sao_Paulo` ao comando do passo 3.
+
+### O volume é obrigatório
+
+O pedaço `-v projetos-dados:/data` cria um volume: um lugar fora do contêiner onde ficam o banco e os backups.
+Sem ele, os dados morariam dentro do contêiner e sumiriam na primeira vez que ele fosse recriado, por exemplo ao
+atualizar. Por isso, sem o volume o servidor **se recusa a subir** e avisa:
+
+```
+A pasta /data não existe. Monte um volume nela para os dados não se perderem ao recriar o contêiner (sem contêiner: crie a pasta e suba de novo).
+```
+
+Com senha de menos de 12 caracteres, ou sem senha, o contêiner também não sobe e diz o motivo.
+
+### Atualizar o contêiner
+
+Os dados ficam no volume, então recriar o contêiner não os apaga.
+
+```
+docker build -t projetos .
+```
+
+```
+docker stop projetos
+```
+
+```
+docker rm projetos
+```
+
+Depois, repita os passos 2 e 3 (a senha guardada no terminal some quando ele fecha).
+
+### Restaurar um backup no contêiner
+
+Sempre com o contêiner parado.
+
+1. Veja os backups que existem:
+
+   ```
+   docker exec projetos ls /data/backups
+   ```
+
+2. Pare o contêiner:
+
+   ```
+   docker stop projetos
+   ```
+
+3. Restaure, trocando a data pelo backup escolhido:
+
+   ```
+   docker run --rm -v projetos-dados:/data projetos node scripts/restaurar.ts /data/backups/projetos-2026-12-20.db
+   ```
+
+4. Ligue de novo:
+
+   ```
+   docker start projetos
+   ```
+
+O estado anterior fica em `/data/projetos.antes-de-restaurar-<data>-<hora>.db`, dentro do volume.
+
+## Desempenho
+
+Medido com 1.000 tarefas: num espaço com 600 tarefas, 500 delas numa coluna só, o quadro abre em cerca de um quarto de
+segundo no computador (0,26 s na primeira visita, 0,18 s nas seguintes). Os dados desse espaço pesam 353 kB e viajam
+comprimidos em 29 kB; o servidor responde em menos de 10 ms. Arrastar um cartão acompanha o mouse sem atraso (13 ms por
+movimento); pegar o cartão leva cerca de um quarto de segundo, uma vez por arraste. Digitar no filtro responde em 10 ms
+por tecla, e abrir uma tarefa ou o Gantt, em menos de um décimo de segundo. Num aparelho quatro vezes mais lento, perto
+de um celular, abrir esse mesmo quadro leva 1,3 s e pegar um cartão, 1,2 s.
+
+Medido em 25/12/2026 num notebook Intel Core 7 240H com 32 GB, Windows, Edge sem janela, servidor e navegador na mesma
+máquina. O aparelho lento é uma simulação do navegador, não um celular de verdade.
+
+| O que | No computador | Aparelho 4 vezes mais lento |
+|---|---|---|
+| Abrir o quadro, primeira visita | 258 ms | 1.264 ms |
+| Abrir o quadro, visitas seguintes | 175 ms | 962 ms |
+| Arrastar com o mouse, cada movimento | 13 ms | 38 ms |
+| Pegar um cartão (uma vez por arraste) | 249 ms | 1.156 ms |
+| Mover com o teclado, cada seta | 20 ms | 99 ms |
+| Soltar o cartão e gravar | 90 ms | 451 ms |
+| Filtro, cada tecla | 10 ms | 37 ms |
+| Abrir o painel de uma tarefa | 66 ms | 355 ms |
+| Abrir o Gantt | 68 ms | 464 ms |
+
+Tamanhos: a resposta do espaço de 600 tarefas tem 352.974 bytes e viaja em cerca de 28,6 kB (8% do tamanho). O script e
+o estilo da tela somam 592.882 bytes, 183.924 comprimidos.
+
+O que continua caro: pegar um cartão numa coluna de centenas de cartões, porque a biblioteca de arraste mede todos eles.
+A medição usou uma coluna de 500 cartões de propósito, para forçar o limite.
+
+Para repetir a medição (precisa do Edge ou do Chrome instalado; leva cerca de um minuto):
+
+```
+npx vite build
+```
+
+```
+node test/e2e/medir.ts
+```
+
+Para simular o aparelho lento (demora um pouco mais):
+
+```
+node test/e2e/medir.ts --cpu 4
+```
+
+Os tempos variam de 20 a 30% entre uma sessão e outra. Só compare medições feitas uma logo depois da outra.
+
+## Para quem for mexer no código
 
 | Pasta | O que tem |
 |---|---|
-| `server/` | API JSON, login e arquivos estáticos; só módulos do Node |
-| `shared/types.ts` | Tipos usados pelos dois lados |
-| `src/store.ts`, `src/api.ts` | Estado, mudanças otimistas e a fila de gravações |
-| `src/views/` | Uma tela por arquivo |
-| `test/` | Testes (`node --test`) |
+| `server/` | Servidor: API em JSON, login, backups, anexos e os arquivos da tela. Só módulos do próprio Node. |
+| `shared/` | Tipos e funções usados pelos dois lados. |
+| `src/` | A tela, em React. `api.ts` e `store.ts` cuidam do estado e da fila de gravações. |
+| `src/views/` | Uma tela por arquivo: Quadro, Gantt, Docs, Bookmarks, Hoje, Lixeira, Busca, painel da tarefa. |
+| `public/` | Ícones, o manifesto do app instalado e o `sw.js`, que faz o app abrir sem conexão. |
+| `scripts/` | `semear.ts` (banco de mentira), `restaurar.ts` (restaurar backup), `icones.ts` (gera os ícones). |
+| `test/` | Testes de unidade. Em `test/e2e/`, os testes que abrem a tela de verdade. |
+| `docs/superpowers/` | A especificação (`specs/`) e os planos (`plans/`). |
+
+Para desenvolver, rode os dois comandos em terminais separados e abra http://localhost:5173.
+
+```
+npm run dev:api
+```
+
+```
+npm run dev
+```
+
+Conferir tudo de uma vez (tipos, os 257 testes de unidade e a compilação):
+
+```
+npm run check
+```
+
+Testes de tela (66 cenários, perto de um minuto; usam o Edge ou o Chrome já instalado):
+
+```
+npm run test:e2e
+```
+
+Criar um banco de mentira para testar sem tocar nos seus dados. O arquivo não pode existir nem ficar numa pasta chamada
+`data`. `--tarefas` é opcional; o padrão é 1000.
+
+```
+npm run semear -- C:\temp\teste.db --tarefas 200
+```
+
+Para abrir o app com esse banco, numa porta que não seja a do app de verdade (PowerShell). O que você define no terminal
+vale mais que o `.env`.
+
+```
+$env:DB_PATH = 'C:\temp\teste.db'
+```
+
+```
+$env:PORT = '3998'
+```
+
+```
+npm start
+```
+
+Para saber se um servidor está de pé, sem senha: `http://localhost:3000/healthz` responde `{"ok":true}`.
+
+Princípios da casa:
+
+- **Servidor sem dependências.** Ele usa só o Node (`node:http`, `node:sqlite`). Os pacotes do `package.json` são da
+  tela e das ferramentas de desenvolvimento.
+- **O menor código que resolve.** Recurso do navegador ou do Node antes de código próprio; nada "para depois".
+- **Atalho com teto conhecido leva um comentário `ponytail:`**, dizendo o limite e quando trocar.
+- **Mudança no banco é sempre uma migração nova** no fim de `MIGRATIONS` (`server/db.ts`). Nunca edite uma antiga.
+- **Visual**: design system "zuchinali". As regras estão no comentário do topo de `src/styles.css`.
+- Textos de tela, comentários, mensagens e nomes de teste em português.
+
+## Limites conhecidos
+
+- **Uma pessoa só.** Há uma senha única, sem contas nem permissões. Rode uma instância só: o banco não é compartilhado.
+- **Lembretes só com o app aberto.** Com o app fechado, nenhum aviso chega.
+- **Anexos**: até 10 MB por arquivo e 50 por tarefa ou doc. Enviar um anexo precisa de conexão. Imagens PNG, JPEG, GIF
+  e WebP abrem na tela; os outros tipos só baixam.
+- **Dois aparelhos**: o que muda num aparece no outro em até 60 segundos. Se a mesma tarefa mudar nos dois, etiquetas e
+  subtarefas são juntadas e as duas versões da descrição ficam no texto. Nos docs, você escolhe qual versão fica.
+- **Gantt**: as linhas de dependência desviam umas das outras e de barras, marcos e títulos quando há espaço. Num trecho
+  muito cheio, uma linha pode passar por trás de um marco ou descer encostada em outra linha.
+- **Backups no mesmo disco do banco**, como explicado em "Backups e restaurar".
+- **Não foi testado em aparelho de verdade.** O uso no celular (toque longo para arrastar, instalar na tela inicial,
+  notificações) foi conferido só em simulação, num navegador de computador com tela de celular. Os tempos do "aparelho
+  lento" também são simulados.
+- **Docker**: ensaiado só neste computador. Não foi testado numa hospedagem, nem a atualização do banco dentro do
+  contêiner, nem copiar backups para fora do volume.

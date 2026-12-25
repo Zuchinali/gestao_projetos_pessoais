@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
-import type { AddressInfo } from 'node:net'
+import { once } from 'node:events'
+import { get, type IncomingHttpHeaders } from 'node:http'
+import { connect, type AddressInfo } from 'node:net'
 import { after, before, test } from 'node:test'
-import { createApp } from '../server/app.ts'
+import { gunzipSync } from 'node:zlib'
+import { seed } from '../scripts/semear.ts'
+import { createApp, listenError, missingVolume } from '../server/app.ts'
 import { deviceToday, mergeList, mergeText } from '../server/api.ts'
-import { createAuth, visitor } from '../server/auth.ts'
+import { createAuth, passwordProblem, visitor } from '../server/auth.ts'
 import { openDb } from '../server/db.ts'
 import { addDays } from '../shared/repeat.ts'
 
@@ -51,7 +55,8 @@ after(() => {
   server.closeAllConnections()
 })
 
-test('sem sessão válida nada responde', async () => {
+test('sem sessão válida nada responde', async (t) => {
+  t.mock.method(console, 'error', () => {}) // a senha errada lá embaixo deixa uma linha no registro
   for (const bad of ['', 'sessao=9999999999999.abc', 'sessao=9999999999999', `${cookie}x.y`]) {
     assert.equal((await call('GET', 'spaces', undefined, { cookie: bad })).status, 401)
     assert.equal((await call('GET', 'backup', undefined, { cookie: bad })).status, 401)
@@ -70,6 +75,7 @@ test('sessão expira, senha nova derruba sessões e tentativas são limitadas', 
   assert.ok(!auth.valid(session.token))
   for (let i = 0; i < 10; i++) assert.equal(auth.login('x', 'b'), 'wrong')
   assert.equal(auth.login('senha-antiga', 'b'), 'blocked')
+  assert.equal(auth.login('senha-antiga', 'b'), 'muted', 'só a primeira recusa do bloqueio é para registrar')
   assert.ok(typeof auth.login('senha-antiga', 'c') === 'object')
   now += 15 * 60 * 1000
   assert.ok(typeof auth.login('senha-antiga', 'b') === 'object')
@@ -310,7 +316,8 @@ test('sem sessão o corpo não é lido, e o login só aceita corpo pequeno', asy
   assert.equal((await send('login', JSON.stringify({ password: 'x'.repeat(20_000) }))).status, 413)
 })
 
-test('limite de senha vale por visitante, pelo cabeçalho da hospedagem', async () => {
+test('limite de senha vale por visitante, pelo cabeçalho da hospedagem; cada senha errada deixa uma linha sem a senha, e o bloqueio, uma só', async (t) => {
+  const registro = t.mock.method(console, 'error', () => {})
   assert.equal(visitor('::ffff:1.2.3.4'), '1.2.3.4')
   assert.equal(visitor('2001:db8:1:2:aaaa::1'), visitor('2001:0db8:1:2:bbbb:1:2:3'))
   assert.notEqual(visitor('2001:db8::1'), visitor('2001:db8:0:1::1'))
@@ -322,11 +329,36 @@ test('limite de senha vale por visitante, pelo cabeçalho da hospedagem', async 
       method: 'POST', body: JSON.stringify({ password }),
       headers: { 'content-type': 'application/json', 'fly-client-ip': ip, 'x-forwarded-for': `${Math.random()}, 9.9.9.9` },
     })).status
-  for (let i = 0; i < 10; i++) assert.equal(await attempt('1.1.1.1', 'errada'), 401)
-  assert.equal(await attempt('1.1.1.1', PASSWORD), 429)
+  for (let i = 0; i < 10; i++) assert.equal(await attempt('1.1.1.1', 'tentativa-errada'), 401)
+  // Quem insiste depois do bloqueio segue recusado, mas não faz o registro crescer.
+  for (let i = 0; i < 5; i++) assert.equal(await attempt('1.1.1.1', PASSWORD), 429)
   assert.equal(await attempt('2.2.2.2', PASSWORD), 200)
+  const linhas = registro.mock.calls.map((c) => String(c.arguments[0]))
+  assert.equal(linhas.length, 11, 'uma linha por senha errada, uma pelo bloqueio, nenhuma pela que entrou')
+  assert.match(linhas[0]!, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z senha recusada de 1\.1\.1\.1$/)
+  assert.match(linhas[10]!, /Z senha recusada de 1\.1\.1\.1 \(bloqueado: tentativas demais\)$/)
+  assert.ok(!linhas.join('\n').includes('tentativa-errada') && !linhas.join('\n').includes(PASSWORD))
   app.close()
   app.closeAllConnections()
+})
+
+test('endereço malformado ("GET //") é recusado com 400, sem linha no registro', async (t) => {
+  const registro = t.mock.method(console, 'error', () => {})
+  const res = await fetch(`${base}//`)
+  assert.equal(res.status, 400)
+  assert.deepEqual(await res.json(), { error: 'Endereço inválido.' })
+  assert.equal(registro.mock.callCount(), 0)
+})
+
+test('envio cortado no meio (login sem sessão que fecha a conexão antes do fim do corpo) não deixa linha no registro', async (t) => {
+  const registro = t.mock.method(console, 'error', () => {})
+  const chegou = once(server, 'connection')
+  const socket = connect(Number(new URL(base).port), '127.0.0.1').on('error', () => {})
+  socket.end('POST /api/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"pass')
+  const [noServidor] = await chegou
+  if (!noServidor.destroyed) await new Promise((r) => noServidor.once('close', r))
+  await new Promise(setImmediate)
+  assert.deepEqual(registro.mock.calls.map((c) => String(c.arguments[0])), [])
 })
 
 test('bookmark só aceita http(s)', async () => {
@@ -426,4 +458,132 @@ test('planejar no tempo pelo HTTP: o cabeçalho X-Today chega à agenda e à rec
   assert.equal(await recusa(b.id, { blocked_by: [b.id] }), 'Uma tarefa não pode bloquear a si mesma.')
   assert.equal(await recusa(b.id, { blocked_by: [deFora.id] }), 'A tarefa que bloqueia precisa ser do mesmo espaço.')
   assert.equal(await recusa(b.id, { repeat: 'week' }), 'Para repetir, a tarefa precisa de prazo.')
+})
+
+// Um servidor só para o teste, com banco próprio: aqui o banco é quebrado de propósito.
+async function appProprio(t: { after: (fn: () => void) => void }, banco = openDb(':memory:')) {
+  const app = createApp({ db: banco, password: PASSWORD, dist: 'dist' })
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r))
+  t.after(() => {
+    app.close()
+    app.closeAllConnections()
+  })
+  const raiz = `http://127.0.0.1:${(app.address() as AddressInfo).port}`
+  const login = await fetch(`${raiz}/api/login`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: PASSWORD }),
+  })
+  return { banco, raiz, sessao: login.headers.get('set-cookie')!.split(';')[0]! }
+}
+
+const HORA = String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z`
+
+test('/healthz consulta o banco: 200 com ele de pé, 503 curto com ele fora, sem sessão e sem detalhe', async (t) => {
+  const registro = t.mock.method(console, 'error', () => {})
+  const { banco, raiz } = await appProprio(t)
+  const saude = async () => {
+    const res = await fetch(`${raiz}/healthz`)
+    return [res.status, await res.text()]
+  }
+  assert.deepEqual(await saude(), [200, '{"ok":true}'])
+  banco.close()
+  assert.deepEqual(await saude(), [503, '{"ok":false}'])
+  assert.equal(registro.mock.callCount(), 1)
+  assert.match(String(registro.mock.calls[0]!.arguments[0]), new RegExp(`${HORA} erro 503 GET /healthz: .*database is not open`))
+})
+
+test('erro 5xx registra hora, método e caminho numa linha, sem query, corpo, cookie nem pilha', async (t) => {
+  const registro = t.mock.method(console, 'error', () => {})
+  const { banco, raiz, sessao } = await appProprio(t)
+  const post = (path: string, body: unknown) =>
+    fetch(`${raiz}/api/${path}`, { method: 'POST', headers: { cookie: sessao, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const espaco = (await (await post('spaces', { name: 'Casa', color: '#2F6FDE' })).json()) as { id: number }
+  banco.exec('DROP TABLE bookmarks')
+  const res = await post('bookmarks?q=busca-secreta', { space_id: espaco.id, title: 'corpo-secreto', url: 'https://exemplo.example' })
+  assert.equal(res.status, 500)
+  assert.deepEqual(await res.json(), { error: 'Erro interno no servidor.' })
+  assert.equal(registro.mock.callCount(), 1)
+  assert.equal(registro.mock.calls[0]!.arguments.length, 1, 'uma linha de texto, não o objeto do erro')
+  const linha = String(registro.mock.calls[0]!.arguments[0])
+  assert.match(linha, new RegExp(`${HORA} erro 500 POST /api/bookmarks: .*no such table`))
+  for (const segredo of ['busca-secreta', 'corpo-secreto', sessao, PASSWORD, '\n']) assert.ok(!linha.includes(segredo), segredo)
+
+  // Erro esperado (4xx) não é registrado.
+  assert.equal((await fetch(`${raiz}/api/nada`, { headers: { cookie: sessao } })).status, 404)
+  assert.equal(registro.mock.callCount(), 1)
+})
+
+test('JSON grande vai com gzip para quem aceita; corpo pequeno, backup e anexo não são comprimidos', async (t) => {
+  const { banco, raiz, sessao } = await appProprio(t)
+  seed(banco, { tarefas: 1000 })
+  // http.get em vez de fetch: os bytes como saíram do servidor, sem o cliente descomprimir por conta própria.
+  const pedir = (path: string, aceita: string) =>
+    new Promise<{ status: number; headers: IncomingHttpHeaders; corpo: Buffer }>((resolve, reject) => {
+      get(`${raiz}${path}`, { headers: { cookie: sessao, 'accept-encoding': aceita } }, (res) => {
+        const partes: Buffer[] = []
+        res.on('data', (p: Buffer) => partes.push(p))
+        res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, corpo: Buffer.concat(partes) }))
+      }).on('error', reject)
+    })
+
+  const puro = await pedir('/api/spaces/1', 'identity')
+  const gz = await pedir('/api/spaces/1', 'gzip, deflate, br')
+  assert.deepEqual([puro.status, puro.headers['content-encoding'], puro.headers.vary], [200, undefined, 'Accept-Encoding'])
+  assert.deepEqual([gz.status, gz.headers['content-encoding'], gz.headers.vary], [200, 'gzip', 'Accept-Encoding'])
+  assert.equal(Number(puro.headers['content-length']), puro.corpo.length)
+  assert.equal(Number(gz.headers['content-length']), gz.corpo.length)
+  assert.equal(JSON.parse(puro.corpo.toString()).tasks.length, 600, 'o espaço grande da semente')
+  assert.ok(gunzipSync(gz.corpo).equals(puro.corpo), 'descomprimido, é o mesmo corpo')
+  t.diagnostic(`espaço com 600 tarefas: ${puro.corpo.length} bytes sem gzip, ${gz.corpo.length} com`)
+  assert.ok(gz.corpo.length * 5 < puro.corpo.length, `${gz.corpo.length} de ${puro.corpo.length}`)
+
+  const pequeno = await pedir('/api/spaces', 'gzip')
+  assert.ok(pequeno.corpo.length < 1024 && pequeno.headers['content-encoding'] === undefined)
+  assert.doesNotThrow(() => JSON.parse(pequeno.corpo.toString()))
+
+  const backup = await pedir('/api/backup', 'gzip')
+  assert.deepEqual([backup.status, backup.headers['content-encoding']], [200, undefined])
+  assert.equal(backup.corpo.subarray(0, 15).toString(), 'SQLite format 3')
+
+  const { id, n } = banco.prepare('SELECT min(id) AS id, count(*) AS n FROM files WHERE deleted_at IS NULL').get() as { id: number; n: number }
+  assert.ok(n > 0, 'a semente traz anexos')
+  const anexo = await pedir(`/api/files/${id}`, 'gzip')
+  assert.deepEqual([anexo.status, anexo.headers['content-encoding']], [200, undefined])
+  assert.equal(Number(anexo.headers['content-length']), anexo.corpo.length)
+})
+
+test('porta que não abre: mensagem em português com a porta e como trocar', () => {
+  const ocupada = listenError(Object.assign(new Error('listen EADDRINUSE: address already in use :::3000'), { code: 'EADDRINUSE' }), 3000)
+  assert.match(ocupada, /^A porta 3000 já está em uso por outro programa/)
+  assert.match(ocupada, /variável PORT/)
+  assert.ok(!ocupada.includes('EADDRINUSE') && !ocupada.includes('\n'))
+  assert.equal(listenError(Object.assign(new RangeError('options.port should be >= 0'), { code: 'ERR_SOCKET_BAD_PORT' }), NaN), 'A variável PORT precisa ser um número de 0 a 65535.')
+  assert.equal(listenError(Object.assign(new Error('listen EACCES: permission denied 0.0.0.0:80'), { code: 'EACCES' }), 80), 'Não foi possível abrir a porta 80: listen EACCES: permission denied 0.0.0.0:80')
+})
+
+test('senha configurada: em produção o mínimo é 12 e recusa; fora dela 8 a 11 só avisam; a mensagem nunca cita a senha', () => {
+  assert.equal(passwordProblem('doze-letras!', true), null)
+  assert.equal(passwordProblem('doze-letras!', false), null)
+  for (const senha of ['', 'curta', 'onze-letras']) {
+    const p = passwordProblem(senha, true)!
+    assert.equal(p.fatal, true, senha)
+    assert.match(p.message, /pelo menos 12 caracteres/)
+    assert.match(p.message, /APP_PASSWORD/)
+  }
+  const aviso = passwordProblem('onze-letras', false)!
+  assert.equal(aviso.fatal, false)
+  assert.match(aviso.message, /menos de 12 caracteres/)
+  assert.ok(!aviso.message.includes('\n') && !aviso.message.includes('onze-letras'))
+  // Vazia ou muito curta não sobe nem em casa: senha vazia deixaria qualquer um entrar.
+  for (const senha of ['', 'sete-le']) assert.deepEqual([passwordProblem(senha, false)!.fatal, /pelo menos 8/.test(passwordProblem(senha, false)!.message)], [true, true])
+  assert.equal(passwordProblem('oito-let', false)!.fatal, false)
+})
+
+test('volume: em produção, pasta do banco que não existe faz o servidor recusar em vez de criar', () => {
+  const pastas: string[] = []
+  const existe = (sim: boolean) => (dir: string) => (pastas.push(dir), sim)
+  const recusa = missingVolume('/data/projetos.db', true, existe(false))!
+  assert.match(recusa, /^A pasta \/data não existe\. Monte um volume nela para os dados não se perderem ao recriar o contêiner/)
+  assert.deepEqual(pastas, ['/data'], 'olha a pasta, não o arquivo')
+  assert.equal(missingVolume('/data/projetos.db', true, existe(true)), null)
+  assert.equal(missingVolume('/data/projetos.db', false, existe(false)), null, 'fora de produção a pasta continua sendo criada')
 })

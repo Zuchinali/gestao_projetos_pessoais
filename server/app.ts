@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { extname, join, sep } from 'node:path'
+import { dirname, extname, join, sep } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { gzipSync } from 'node:zlib'
 import { createApi, HttpError } from './api.ts'
@@ -12,6 +13,7 @@ import { MAX_FILE, sendFile, TOO_BIG } from './files.ts'
 
 const MAX_BODY = 9_000_000 // um doc de 2 milhões de caracteres acentuados ainda cabe
 const MAX_LOGIN = 10_000
+const GZIP_MIN = 1024 // abaixo disso o gzip não paga o próprio cabeçalho
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -29,6 +31,38 @@ const HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 }
+
+/** A mensagem para quem tentou subir o servidor e a porta não abriu. */
+export function listenError(err: unknown, port: number): string {
+  const { code, message } = err as NodeJS.ErrnoException
+  if (code === 'EADDRINUSE') {
+    return `A porta ${port} já está em uso por outro programa (talvez este mesmo app, aberto em outra janela). Feche o outro programa ou escolha outra porta com a variável PORT (no arquivo .env, por exemplo PORT=${port + 1}).`
+  }
+  if (code === 'ERR_SOCKET_BAD_PORT') return 'A variável PORT precisa ser um número de 0 a 65535.'
+  return `Não foi possível abrir a porta ${port}: ${message}`
+}
+
+/**
+ * Em produção a pasta do banco tem de existir antes (um volume montado): criada pelo servidor, ela ficaria dentro do
+ * contêiner e os dados sumiriam ao recriá-lo. Devolve a mensagem de recusa, ou null se pode subir.
+ */
+export function missingVolume(dbPath: string, production: boolean, exists: (dir: string) => boolean = existsSync): string | null {
+  const dir = dirname(dbPath)
+  if (!production || exists(dir)) return null
+  return `A pasta ${dir} não existe. Monte um volume nela para os dados não se perderem ao recriar o contêiner (sem contêiner: crie a pasta e suba de novo).`
+}
+
+/** Uma linha no console de erro, com a hora na frente. Quem chama nunca passa corpo de pedido, cookie ou senha. */
+const log = (text: string) => console.error(`${new Date().toISOString()} ${text.replace(/\s+/g, ' ').slice(0, 500)}`)
+
+/** A mensagem do erro e o lugar do código em que nasceu, para a linha de registro. */
+function describe(err: unknown): string {
+  if (!(err instanceof Error)) return String(err)
+  const where = /\n\s+at (.+)/.exec(err.stack ?? '')?.[1]
+  return where ? `${err.message} (${where})` : err.message
+}
+
+const acceptsGzip = (req: IncomingMessage) => /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
 
 /** `ipHeader`: cabeçalho em que o proxy da hospedagem escreve o endereço do visitante; vazio = conexão direta. */
 export type AppOptions = { db: DatabaseSync; password: string; dist: string; ipHeader?: string }
@@ -51,7 +85,7 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
       hit = { raw, gz: /\.(html|js|css|svg)$/.test(file) ? gzipSync(raw) : null }
       files.set(file, hit)
     }
-    const gzip = hit.gz && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
+    const gzip = hit.gz && acceptsGzip(req)
     res.writeHead(200, {
       ...HEADERS,
       'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream',
@@ -80,9 +114,24 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
   }
 
   async function route(req: IncomingMessage, res: ServerResponse) {
-    const url = new URL(req.url ?? '/', 'http://localhost')
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost')
+    } catch {
+      // "GET //" e parecidos: pedido malformado é 400, não 500 (que deixaria uma linha no registro a cada pedido).
+      throw new HttpError(400, 'Endereço inválido.')
+    }
     const method = req.method ?? 'GET'
-    if (url.pathname === '/healthz') return json(res, 200, { ok: true })
+    if (url.pathname === '/healthz') {
+      // Sem sessão e sem detalhe: o motivo da falha vai para o registro, não para quem pergunta.
+      try {
+        db.prepare('SELECT 1').get()
+      } catch (err) {
+        log(`erro 503 ${method} /healthz: ${describe(err)}`)
+        return json(req, res, 503, { ok: false })
+      }
+      return json(req, res, 200, { ok: true })
+    }
     if (!url.pathname.startsWith('/api/')) {
       if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'Método não permitido.')
       let pathname: string
@@ -110,29 +159,34 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
       res.setHeader('Set-Cookie', `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`)
 
     if (isLogin) {
-      const result = auth.login(typeof body.password === 'string' ? body.password.slice(0, 500) : '', clientIp(req))
-      if (result === 'blocked') throw new HttpError(429, 'Muitas tentativas. Espere 15 minutos.')
+      const ip = clientIp(req)
+      const result = auth.login(typeof body.password === 'string' ? body.password.slice(0, 500) : '', ip)
+      // 'muted' não deixa linha: o bloqueio é registrado uma vez por visitante a cada janela, não a cada pedido.
+      if (result === 'wrong' || result === 'blocked') log(`senha recusada de ${ip}${result === 'blocked' ? ' (bloqueado: tentativas demais)' : ''}`)
       if (result === 'wrong') throw new HttpError(401, 'Senha incorreta.')
+      if (typeof result === 'string') throw new HttpError(429, 'Muitas tentativas. Espere 15 minutos.')
       cookie(result.token, result.maxAge)
-      return json(res, 200, { ok: true })
+      return json(req, res, 200, { ok: true })
     }
     if (path === 'logout' && method === 'POST') {
       cookie('', 0)
-      return json(res, 200, { ok: true })
+      return json(req, res, 200, { ok: true })
     }
     if (path === 'backup' && method === 'GET') return backup(res)
     const header = (name: string) => String(req.headers[name] ?? '')
     const result = api(method, path, url.searchParams, body, header('idempotency-key'), header('x-today'))
     if (method === 'GET' && /^files\/\d+$/.test(path)) return sendFile(res, result as Parameters<typeof sendFile>[1], header('if-none-match'))
-    json(res, 200, result)
+    json(req, res, 200, result)
   }
 
   return createServer((req, res) => {
     route(req, res).catch((err: unknown) => {
       const known = err instanceof HttpError
-      if (!known) console.error(err)
+      const status = known ? err.status : 500
+      // Só o caminho: a query pode levar o texto de uma busca.
+      if (status >= 500) log(`erro ${status} ${req.method} ${(req.url ?? '/').split('?')[0]}: ${describe(err)}`)
       if (res.headersSent) return res.destroy()
-      json(res, known ? err.status : 500, {
+      json(req, res, status, {
         error: known ? err.message : 'Erro interno no servidor.',
         ...(known && err.data !== undefined && { data: err.data }),
       })
@@ -140,9 +194,22 @@ export function createApp({ db, password, dist, ipHeader = '' }: AppOptions) {
   })
 }
 
-function json(res: ServerResponse, status: number, data: unknown) {
-  res.writeHead(status, { ...HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
-  res.end(JSON.stringify(data))
+/** Resposta JSON, com gzip quando o cliente aceita e o corpo compensa. Anexos e backup não passam por aqui. */
+function json(req: IncomingMessage, res: ServerResponse, status: number, data: unknown) {
+  const raw = Buffer.from(JSON.stringify(data) ?? '')
+  const gzip = raw.length > GZIP_MIN && acceptsGzip(req)
+  // ponytail: gzipSync segura o servidor enquanto comprime (medido: 2 ms num espaço de 600 tarefas, 353 kB que viram 28 kB);
+  // se uma lista passar de alguns MB, trocar pelo gzip assíncrono.
+  const body = gzip ? gzipSync(raw) : raw
+  res.writeHead(status, {
+    ...HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    Vary: 'Accept-Encoding',
+    'Content-Length': body.length,
+    ...(gzip && { 'Content-Encoding': 'gzip' }),
+  })
+  res.end(body)
 }
 
 function readCookie(req: IncomingMessage, name: string): string | undefined {
@@ -169,7 +236,8 @@ function readBody(req: IncomingMessage, max: number, tooBig: string): Promise<Bu
     if (declared > max) return over()
     req.on('data', (chunk: Buffer) => ((room -= chunk.length) < 0 ? over() : chunks.push(chunk)))
     req.on('end', () => resolve(Buffer.concat(chunks)))
-    req.on('error', reject)
+    // Envio cortado no meio (aba fechada, rede caiu): quem errou foi o pedido, e 400 não deixa linha no registro.
+    req.on('error', () => reject(new HttpError(400, 'Envio interrompido.')))
   })
 }
 

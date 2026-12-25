@@ -140,7 +140,12 @@ function useKeepScroll(ref: RefObject<HTMLElement | null>, key: UniqueIdentifier
   }, [ref, key, side])
 }
 
-export function Board({ store, tasks, filtering, onTag }: TaskViewProps) {
+// O Quadro, a coluna e o cartão são memorizados: abrir o painel de uma tarefa (troca de rota), ou uma gravação entrar na
+// fila e sair dela, não redesenha nenhum cartão. A store muda a cada alteração do espaço, e aí todos redesenham: é o que
+// mantém certo o selo "bloqueada", que depende das outras tarefas.
+// ponytail: cada alteração de tarefa ainda redesenha todos os cartões uma vez (medido com 600: cerca de 25 ms). Se pesar,
+// o cartão deixa de receber a store: `blocked` vem pronto da coluna, e o menu do cartão lê a store só ao abrir.
+export const Board = memo(function Board({ store, tasks, filtering, onTag }: TaskViewProps) {
   const { statuses } = store.data
   const [activeId, setActiveId] = useState<UniqueIdentifier | null>(null)
   // Enquanto o cartão está em outra coluna, a cópia local é só o lugar dele, aplicado sobre os dados do momento.
@@ -288,13 +293,13 @@ export function Board({ store, tasks, filtering, onTag }: TaskViewProps) {
       </DragOverlay>
     </DndContext>
   )
-}
+})
 
 const StatusName = ({ status }: { status: Status }) => (
   <span className="status" style={colorVar(status.color)}><span>{status.name}</span></span>
 )
 
-function Column({ store, status, index, tasks, filtering, keep, onTag }: {
+const Column = memo(function Column({ store, status, index, tasks, filtering, keep, onTag }: {
   store: SpaceStore; status: Status; index: number; tasks: LocalTask[]; filtering: boolean; keep?: number; onTag: (tag: string) => void
 }) {
   const { statuses } = store.data
@@ -438,7 +443,7 @@ function Column({ store, status, index, tasks, filtering, keep, onTag }: {
       {removing && <RemoveColumn store={store} status={status} index={index} count={total} onClose={() => setRemoving(false)} onRemove={removeTo} />}
     </section>
   )
-}
+})
 
 function RemoveColumn({ store, status, index, count, onClose, onRemove }: {
   store: SpaceStore; status: Status; index: number; count: number; onClose: () => void; onRemove: (moveTo: number) => void
@@ -477,9 +482,9 @@ const noDrag = { onMouseDown: stop, onTouchStart: stop, onKeyDown: (e: KeyboardE
 const noSpaceClick = (e: KeyboardEvent) => { if (e.key === ' ') e.preventDefault() }
 
 /** A palavra do cartão ainda não gravado. Componente à parte: só ele ouve a rede, não todos os cartões. */
-const Sending = () => <span className="bd-meta"><span>{useNet().offline ? 'sem conexão' : 'enviando'}</span></span>
+const Sending = () => <span className="bd-meta"><span>{useNet((n) => n.offline) ? 'sem conexão' : 'enviando'}</span></span>
 
-function Card({ store, task, status, onTag }: { store: SpaceStore; task: LocalTask; status: Status; onTag: (tag: string) => void }) {
+const Card = memo(function Card({ store, task, status, onTag }: { store: SpaceStore; task: LocalTask; status: Status; onTag: (tag: string) => void }) {
   // Ainda não gravado (id provisório): não abre, não tem menu, não é arrastado nem serve de alvo.
   const { pending } = task
   const { setNodeRef, setActivatorNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
@@ -502,7 +507,7 @@ function Card({ store, task, status, onTag }: { store: SpaceStore; task: LocalTa
       {!pending && <CardMenu store={store} task={task} status={status} />}
     </li>
   )
-}
+})
 
 const openTask = (store: SpaceStore, task: Task) => go({ spaceId: store.spaceId, tab: 'quadro', itemId: task.id })
 /** O selo "bloqueada" do cartão. Na coluna concluída ele não aparece: a tarefa já foi feita, não espera mais nada. */

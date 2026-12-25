@@ -32,7 +32,11 @@ const subscribe = (l: () => void) => {
   return () => void listeners.delete(l)
 }
 export const getNet = () => net
-export const useNet = () => useSyncExternalStore(subscribe, getNet)
+/**
+ * Um pedaço do estado da rede: quem ouve só `offline` não redesenha a cada gravação que entra na fila e sai dela.
+ * `pick` devolve um valor simples (booleano, número); um objeto novo a cada leitura redesenharia sempre.
+ */
+export const useNet = <T>(pick: (n: NetState) => T) => useSyncExternalStore(subscribe, () => pick(net))
 export const pendingWrites = () => net.pending
 
 /** Resolve quando a condição valer. */

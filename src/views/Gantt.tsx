@@ -7,8 +7,8 @@ import { PALETTE, type Status } from '../../shared/types.ts'
 import { useNet } from '../api.ts'
 import { addDays, formatDate, fromDay, isOverdue, toDay, today } from '../dates.ts'
 import {
-  barBox, diffDates, dragPatch, headerSegments, isMilestone, outside, taskSpan, timeRange, weekday,
-  type Box, type Dates, type DragMode, type Segment, type Side, type Span, type Zoom,
+  barBox, diffDates, dragPatch, headerSegments, isMilestone, linkRoutes, outside, taskSpan, timeRange, titleWidth, weekday,
+  type Bar, type Dates, type DragMode, type Segment, type Side, type Span, type Zoom,
 } from '../gantt-math.ts'
 import { go, href } from '../router.ts'
 import type { LocalTask, SpaceStore, TaskViewProps } from '../store.ts'
@@ -65,9 +65,7 @@ function clashes({ start_date, due_date }: Dates, open: LocalTask[]): LocalTask[
   const from = start_date ?? due_date
   return from ? open.filter((b) => b.due_date !== null && from < b.due_date) : []
 }
-/** Folga entre a barra e o trecho vertical da linha de dependência: cabe no respiro antes do título ao lado da barra. */
-const STUB = 6.5
-/** Comprimento da ponta de seta. */
+/** Comprimento da ponta de seta das linhas de dependência. */
 const HEAD = 5
 
 function describe({ start_date: s, due_date: d }: Dates): string {
@@ -456,6 +454,8 @@ const Grid = memo(function Grid({ start, end, zoom }: Span & { zoom: Zoom }) {
 
 /**
  * As dependências, num desenho só, por baixo das barras: do fim da bloqueadora ao início da bloqueada, em cotovelo.
+ * A coluna por onde cada linha desce é escolhida por linkRoutes (gantt-math.ts): a linha desvia das outras linhas e de
+ * barra e marco de outra tarefa quando há coluna livre por perto (o teto está no comentário de lá).
  * Só liga tarefas que têm barra (ou marco) na faixa desenhada; a mesma informação está em palavras no rótulo da barra.
  * Enquanto uma barra é arrastada o desenho inteiro some (regra de .gantt-dated no CSS): as datas do arraste só existem
  * dentro da linha dela.
@@ -474,38 +474,47 @@ const Links = memo(function Links({ dated, deps, start, end, px }: Span & { date
     return () => observer.disconnect()
   }, [])
 
-  /** Onde está a barra de cada tarefa: `y` é o meio dela. */
-  const at = new Map<number, { y: number; box: Box }>()
+  /** Onde está a barra de cada tarefa. */
+  const at = new Map<number, Bar>()
+  /** O que as linhas evitam cruzar, e o peso de cada um: a barra esconde a linha (1); o título, não (2); o losango fica riscado (3). */
+  const drawn: (Bar & { cost: number })[] = []
   dated.forEach(({ task, span }, i) => {
     if (outside({ left: span.start, right: span.end + 1 }, { left: start, right: end + 1 })) return
-    at.set(task.id, { y: i * row + (row - 1) / 2, box: barBox(span, { start, end }, px, isMilestone(task)) })
+    const milestone = isMilestone(task)
+    const box = barBox(span, { start, end }, px, milestone)
+    at.set(task.id, { row: i, box })
+    drawn.push({ row: i, box, cost: milestone ? 3 : 1 })
+    // O título ao lado da barra (veja .gantt-aside e `inside` em TaskRow: 12 px depois dela, até 268 px de texto).
+    // ponytail: a barra concluída pede 18 px a mais para o título caber dentro; aqui a conta é a da não concluída.
+    const text = titleWidth(task.title)
+    if (milestone || text + 20 > box.width) drawn.push({ row: i, cost: 2, box: { left: box.left + box.width + 12, width: Math.min(268, text) } })
   })
-  const calm: ReactNode[] = []
-  /** As de conflito vão por último, para ficarem por cima das outras. */
-  const hot: ReactNode[] = []
+  const links: { key: string; from: Bar; to: Bar; conflict: boolean }[] = []
   for (const { task } of row ? dated : []) {
     const to = at.get(task.id)
     if (!to) continue
     const clash = clashes(task, deps.get(task.id)?.open ?? [])
     for (const id of task.blocked_by) {
       const from = at.get(id)
-      if (!from) continue
-      const x1 = from.box.left + from.box.width
-      // A ponta para 1 px antes da barra, para aparecer inteira.
-      const x2 = to.box.left - 1
-      const out = Math.round(x1) + STUB
-      let d = `M${x1} ${from.y}H${out}`
-      if (x2 - out < STUB + HEAD) {
-        // A bloqueada começa antes de haver espaço para a seta: a linha volta pelo respiro entre a barra da bloqueadora
-        // e a borda da linha dela (3 px depois da barra), do lado em que está a bloqueada.
-        const mid = from.y + Math.sign(to.y - from.y) * ((row - 1) / 2 - 2.5)
-        d += `V${mid}H${Math.round(x2) - STUB}`
-      }
-      d += `V${to.y}H${x2}M${x2 - HEAD} ${to.y - 3.5}L${x2} ${to.y}L${x2 - HEAD} ${to.y + 3.5}`
-      const conflict = clash.some((b) => b.id === id)
-      ;(conflict ? hot : calm).push(<path key={`${id}-${task.id}`} className={conflict ? 'clash' : undefined} d={d} />)
+      if (from) links.push({ key: `${id}-${task.id}`, from, to, conflict: clash.some((b) => b.id === id) })
     }
   }
+  /** O meio da barra de uma linha da lista. */
+  const y = (bar: Bar) => bar.row * row + (row - 1) / 2
+  const paths = linkRoutes(links, drawn).map(({ out, x }, i) => {
+    const { key, from, to, conflict } = links[i]!
+    // A ponta para 1 px antes da barra, para aparecer inteira.
+    const x2 = to.box.left - 1
+    let d = `M${from.box.left + from.box.width} ${y(from)}H${out}`
+    // Sem descida direta: a linha vira no respiro entre a barra da bloqueadora e a borda da linha dela (3 px depois
+    // da barra), do lado em que está a bloqueada, e vai até a coluna da descida.
+    if (x !== out) d += `V${y(from) + Math.sign(to.row - from.row) * ((row - 1) / 2 - 2.5)}H${x}`
+    d += `V${y(to)}H${x2}M${x2 - HEAD} ${y(to) - 3.5}L${x2} ${y(to)}L${x2 - HEAD} ${y(to) + 3.5}`
+    return { conflict, el: <path key={key} className={conflict ? 'clash' : undefined} d={d} /> }
+  })
+  // As de conflito vão por último, para ficarem por cima das outras.
+  const calm = paths.filter((p) => !p.conflict).map((p) => p.el)
+  const hot = paths.filter((p) => p.conflict).map((p) => p.el)
   return <svg ref={svg} className="gantt-links" aria-hidden>{calm}{hot}</svg>
 })
 
@@ -708,9 +717,7 @@ const TaskRow = memo(function TaskRow({ task, status, start, end, px, view, open
     // O que passa da faixa aparece cortado.
     const at = barBox(span, { start, end }, px, milestone)
     const size = at.width
-    // ponytail: 7,2 px por letra (mono de 12 px, 0,6 em). Letra que a fonte embutida não tem pode errar o lado;
-    // medir com canvas se acontecer.
-    const inside = !milestone && task.title.length * 7.2 + (done ? 38 : 20) <= size
+    const inside = !milestone && titleWidth(task.title) + (done ? 38 : 20) <= size
     const cutStart = span.start < start
     const cutEnd = span.end > end
     const className = [
@@ -833,7 +840,7 @@ function Name({ task, status, late, clash, view, focusable }: {
 }
 
 /** A palavra da tarefa ainda não gravada, a mesma do cartão do Quadro. Componente à parte: só ele ouve a rede. */
-const Sending = () => <span className="gantt-sending">{useNet().offline ? 'sem conexão' : 'enviando'}</span>
+const Sending = () => <span className="gantt-sending">{useNet((n) => n.offline) ? 'sem conexão' : 'enviando'}</span>
 
 function Tip({ at, mode, text }: { at: { left: number; width: number }; mode: DragMode; text: string }) {
   return (

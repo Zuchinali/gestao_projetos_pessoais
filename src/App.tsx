@@ -74,7 +74,7 @@ async function signOut() {
 }
 
 export function App() {
-  const { locked } = useNet()
+  const locked = useNet((n) => n.locked)
   return (
     <>
       <Shell />
@@ -130,7 +130,8 @@ function Login() {
 
 /** "$ carregando", só se demorar meio segundo: antes disso piscaria. Sem conexão, diz isso na hora. */
 function Loading() {
-  const { locked, offline } = useNet()
+  const locked = useNet((n) => n.locked)
+  const offline = useNet((n) => n.offline)
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     // Com a tela de senha por cima o tempo não conta: recomeça depois de entrar.
@@ -159,7 +160,7 @@ function Boot() {
 function Shell() {
   const route = useRoute()
   const { spaces, fresh, error, reload, create, update, move, remove } = useSpaces()
-  const { offline } = useNet()
+  const offline = useNet((n) => n.offline)
   const [editing, setEditing] = useState<Space | 'new' | null>(null)
   const [drawer, setDrawer] = useState(false)
   /** "Nova tarefa" abre a janela; "Novo doc" (da paleta) cria na hora. Os dois acontecem no SpaceView, que tem a store. */
@@ -169,6 +170,11 @@ function Shell() {
   /** Muda quando um espaço é excluído: se a Lixeira é a tela aberta, ela relê a lista, que não saberia do item novo. */
   const [trashRev, setTrashRev] = useState(0)
   const space = spaces?.find((s) => s.id === route.spaceId)
+  /**
+   * O espaço do endereço sobre o qual já há resposta: achado na lista, ou perguntado ao servidor e ausente. Pelo do
+   * endereço de abertura responde a primeira leitura (`fresh`).
+   */
+  const [asked, setAsked] = useState(route.spaceId)
   /** Atrasadas + para hoje, ao lado de "Hoje" e no título da aba; `day` refaz a tela Hoje quando o dia vira. */
   const { count, day } = useAgendaCount()
 
@@ -176,16 +182,24 @@ function Shell() {
   useEffect(() => {
     if (!spaces || route.page) return
     if (space) {
+      setAsked(space.id)
       remember(LAST_SPACE, String(space.id))
       return remember(LAST_TAB + space.id, route.tab)
     }
-    // A lista pode ser só a guardada neste aparelho, que não conhece o espaço criado em outro: o endereço fica como
-    // está até o servidor dizer se ele existe. Sem conexão a resposta não vem, e vale a lista guardada.
-    if (route.spaceId && !fresh && !offline) return
+    // A lista pode não conhecer o espaço criado em outro aparelho: é só a guardada neste, ou foi lida antes de ele
+    // existir. O endereço fica como está até o servidor dizer se ele existe, perguntado uma vez por endereço (o que
+    // sumiu da lista, excluído aqui ou fora, já tem resposta). Sem conexão a resposta não vem, e vale a lista que há.
+    if (route.spaceId && !offline) {
+      if (!fresh) return
+      if (asked !== route.spaceId) {
+        const id = route.spaceId
+        return void reload().then(() => setAsked(id))
+      }
+    }
     const last = Number(recall(LAST_SPACE))
     const target = spaces.find((s) => s.id === last) ?? spaces[0]
     go(target ? { spaceId: target.id, tab: lastTab(target.id) } : {}, { replace: true })
-  }, [spaces, space, route.tab, route.page, route.spaceId, fresh, offline])
+  }, [spaces, space, route.tab, route.page, route.spaceId, fresh, offline, asked, reload])
 
   // Atalhos de uma tecla e o Ctrl+K: o único ouvinte de teclado do app (a lista que a pessoa vê está em views/Shortcuts.tsx).
   // Os de uma tecla não valem com o foco num campo nem com Ctrl, Alt ou Meta; nenhum vale com janela ou menu aberto, nem
@@ -454,7 +468,7 @@ function Shell() {
               <button type="button" className="btn btn-primary" onClick={() => setEditing('new')}><Plus size={16} /> Novo espaço</button>
             </EmptyState>
           ) : (
-            // O espaço do endereço não está na lista guardada: até o servidor responder, pode ser um criado em outro aparelho.
+            // O espaço do endereço não está na lista: até o servidor responder, pode ser um criado em outro aparelho.
             <Loading />
           )}
         </main>
@@ -506,8 +520,8 @@ function TodayPage() {
 function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
   space: Space; spaces: Space[]; route: Route; creating: 'task' | 'doc' | null; onCreated: () => void; onMissing: () => void
 }) {
-  const { data, ...actions } = useSpaceStore(space.id)
-  const { missing, error, reload, createDoc } = actions
+  const opened = useSpaceStore(space.id)
+  const { data, missing, error, reload, createDoc } = opened
   // "Novo doc" da paleta: cria e abre, como o botão da aba Docs. Espera o espaço carregar.
   const loaded = Boolean(data)
   useEffect(() => {
@@ -560,7 +574,9 @@ function SpaceView({ space, spaces, route, creating, onCreated, onMissing }: {
     }
   }, [absent, gone, route.itemId, space.id, route.tab])
   if (!data) return error ? <LoadError message={error} retry={reload} /> : <Loading />
-  const store: SpaceStore = { ...actions, data }
+  // O próprio objeto da store, que só muda quando o espaço muda: um objeto novo a cada desenho daqui (troca de rota,
+  // gravação na fila) refaria o Quadro inteiro, que é memorizado.
+  const store = opened as SpaceStore
   const taskView: TaskViewProps = { store, tasks: shown, filtering: isFiltering(filter), onTag }
   const views = {
     quadro: () => <Board {...taskView} />,
@@ -606,18 +622,27 @@ function FilterBar({ filter, onChange, tags, shown, total }: {
         label={picked ? `Filtrar: ${picked} ${picked === 1 ? 'ligado' : 'ligados'}` : 'Filtrar'} title="Filtrar por etiqueta, prioridade ou atraso"
         className={picked ? 'btn filter-on' : 'btn'}
         trigger={<><ListFilter size={16} /> Filtrar{picked > 0 && <span className="num">{picked}</span>}</>}
+        // Com rótulo em cada grupo: a etiqueta "urgente" e a prioridade "Urgente" não se distinguem só pelo ícone.
         items={[
-          ...tags.map((t) => ({
-            label: t, icon: <Tag size={16} />, checked: filter.tags.includes(t),
-            onSelect: () => onChange({ ...filter, tags: toggle(filter.tags, t) }),
-          })),
-          ...(tags.length ? ['separator' as const] : []),
-          ...PRIORITIES.map((p) => ({
-            label: p.label, icon: <PriorityFlag value={p.value} />, checked: filter.priorities.includes(p.value),
-            onSelect: () => onChange({ ...filter, priorities: toggle(filter.priorities, p.value) }),
-          })),
+          ...(tags.length ? [{
+            group: 'Etiqueta',
+            items: tags.map((t) => ({
+              label: t, icon: <Tag size={16} />, checked: filter.tags.includes(t),
+              onSelect: () => onChange({ ...filter, tags: toggle(filter.tags, t) }),
+            })),
+          }, 'separator' as const] : []),
+          {
+            group: 'Prioridade',
+            items: PRIORITIES.map((p) => ({
+              label: p.label, icon: <PriorityFlag value={p.value} />, checked: filter.priorities.includes(p.value),
+              onSelect: () => onChange({ ...filter, priorities: toggle(filter.priorities, p.value) }),
+            })),
+          },
           'separator',
-          { label: 'Só atrasadas', icon: <CircleAlert size={16} />, checked: filter.overdue, onSelect: () => onChange({ ...filter, overdue: !filter.overdue }) },
+          {
+            group: 'Prazo',
+            items: [{ label: 'Só atrasadas', icon: <CircleAlert size={16} />, checked: filter.overdue, onSelect: () => onChange({ ...filter, overdue: !filter.overdue }) }],
+          },
         ]}
       />
       {/* Sempre na página, para o leitor de tela ouvir quando o número muda. */}

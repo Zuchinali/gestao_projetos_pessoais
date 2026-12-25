@@ -671,11 +671,11 @@ function useAttachments(task: Task) {
   const [list, setList] = useState<FileInfo[] | null>(null)
   const [failed, setFailed] = useState(false)
   const [sending, setSending] = useState<File[]>([])
-  const { pending } = useNet()
+  const idle = useNet((n) => n.pending === 0)
   // Um "Desfazer" apertado antes de a remoção sair (sem conexão, ou com ela lenta) vai colado nela: a contagem volta
   // ao mesmo número sem ter mudado na tela, e só a diferença para a lista daqui diz que falta uma linha. Com gravação
   // na fila não vale: o servidor ainda não sabe da remoção e devolveria a linha.
-  const behind = pending === 0 && list !== null && list.length !== task.files
+  const behind = idle && list !== null && list.length !== task.files
   useEffect(() => {
     if (task.id < 0) return // tarefa ainda não criada no servidor: não há anexos nem onde guardá-los
     let live = true
@@ -739,7 +739,7 @@ function Attachments({ task, files }: { task: Task; files: ReturnType<typeof use
   const id = useId()
   const root = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
-  const { offline } = useNet()
+  const offline = useNet((n) => n.offline)
   const { list, failed, sending } = files
   if (task.id < 0) return null
 

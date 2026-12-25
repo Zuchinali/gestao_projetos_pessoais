@@ -96,7 +96,7 @@ if (import.meta.main) {
   }
   let aberto = false
   try {
-    const url = `http://127.0.0.1:${process.env.PORT ?? 3000}/healthz`
+    const url = `http://127.0.0.1:${process.env.PORT || 3000}/healthz`
     aberto = (await fetch(url, { signal: AbortSignal.timeout(1500) })).ok
   } catch {
     // ninguém respondeu: o app está fechado

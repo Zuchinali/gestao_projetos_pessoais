@@ -142,10 +142,11 @@ export function ColorPicker({ value, onChange }: { value: string; onChange: (c: 
 }
 
 export function SaveState() {
-  const { pending, offline, full } = useNet()
+  const busy = useNet((n) => n.pending > 0)
+  const offline = useNet((n) => n.offline)
+  const full = useNet((n) => n.full)
   // Só aparece se demorar: piscar "Salvando…" a cada arraste distrai.
   const [slow, setSlow] = useState(false)
-  const busy = pending > 0
   useEffect(() => {
     if (!busy) return setSlow(false)
     const t = setTimeout(() => setSlow(true), 600)
@@ -224,9 +225,9 @@ export function Dialog({ title, onClose, children, side = false, hideTitle = fal
   )
 }
 
-export type MenuItem =
-  | { label: string; icon?: ReactNode; onSelect: () => void; danger?: boolean; checked?: boolean; disabled?: boolean }
-  | 'separator'
+type MenuAction = { label: string; icon?: ReactNode; onSelect: () => void; danger?: boolean; checked?: boolean; disabled?: boolean }
+/** `group`: itens sob um rótulo ("Etiqueta", "Prioridade"), para dois itens de mesmo nome não se confundirem. */
+export type MenuItem = MenuAction | 'separator' | { group: string; items: MenuAction[] }
 
 /** Botão que abre uma lista de ações. Setas, Home/End, Esc e clique fora funcionam. `extra` entra no topo da lista. */
 export function Menu({ label, trigger, items, className = 'icon-btn', extra, title }: {
@@ -258,6 +259,18 @@ export function Menu({ label, trigger, items, className = 'icon-btn', extra, tit
     el.addEventListener('toggle', onToggle)
     return () => el.removeEventListener('toggle', onToggle)
   }, [open])
+
+  const row = (item: MenuAction, key: number) => (
+    <button
+      key={key} type="button" className={item.danger ? 'menu-item danger' : 'menu-item'} disabled={item.disabled}
+      role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked}
+      onClick={() => { close(); button.current?.focus(); item.onSelect() }}
+    >
+      {item.icon}
+      <span>{item.label}</span>
+      {item.checked && <Check size={16} aria-hidden className="menu-check" />}
+    </button>
+  )
 
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).tagName === 'INPUT') return
@@ -293,17 +306,13 @@ export function Menu({ label, trigger, items, className = 'icon-btn', extra, tit
             {items.map((item, i) =>
               item === 'separator' ? (
                 <hr key={i} />
-              ) : (
-                <button
-                  key={i} type="button" className={item.danger ? 'menu-item danger' : 'menu-item'} disabled={item.disabled}
-                  role={item.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={item.checked}
-                  onClick={() => { close(); button.current?.focus(); item.onSelect() }}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                  {item.checked && <Check size={16} aria-hidden className="menu-check" />}
-                </button>
-              ),
+              ) : 'group' in item ? (
+                // O rótulo à vista é enfeite: o nome do grupo vai no aria-label, lido ao entrar nele.
+                <div key={i} role="group" aria-label={item.group}>
+                  <div className="menu-group" aria-hidden>{item.group}</div>
+                  {item.items.map(row)}
+                </div>
+              ) : row(item, i),
             )}
           </div>
         </div>

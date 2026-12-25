@@ -45,7 +45,7 @@ function useRead<T extends object>(path: string | null): T | string | undefined 
 export function DocHistory({ docId, title, onRestore, onClose }: {
   docId: number; title: string; onRestore: (versionId: number) => Promise<boolean>; onClose: () => void
 }) {
-  const { offline } = useNet()
+  const offline = useNet((n) => n.offline)
   const [picked, setPicked] = useState<DocVersion | null>(null)
   const [busy, setBusy] = useState(false)
   const versions = useRead<DocVersion[]>(`docs/${docId}/versions`)

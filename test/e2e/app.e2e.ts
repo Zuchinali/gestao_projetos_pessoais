@@ -1757,3 +1757,232 @@ test('anexo já visto não abre pelo endereço depois de sair: o navegador pergu
     await elsewhere('DELETE', `files/${id}`)
   }
 })
+
+// Fase 6 da rodada 2 (operação, medida e polimento). Cada cenário cria o próprio espaço por fora da tela e o apaga de
+// vez no fim: nenhum conta com o que os cenários acima deixaram, só com a sessão.
+/** Um espaço novo, com as colunas de sempre. `add` cria tarefa na primeira coluna; `open` leva a tela a ele; `drop` o apaga de vez. */
+async function scratch(name: string) {
+  const { id } = await elsewhere('POST', 'spaces', { name, color: '#2f6fde', icon: '' })
+  const { statuses } = await api(`spaces/${id}`)
+  const url = (view: string) => `${base}/#/e/${id}/${view}`
+  return {
+    id,
+    url,
+    add: (title: string, more: Record<string, unknown> = {}) => elsewhere('POST', 'tasks', { space_id: id, status_id: statuses[0].id, title, ...more }),
+    // Do zero, como quem chega por um link: o cenário não conta com a tela que o anterior deixou.
+    async open(view = 'quadro') {
+      await page.goto('about:blank')
+      await page.goto(url(view))
+      await page.getByRole('heading', { name, level: 1 }).waitFor()
+    },
+    drop: async () => elsewhere('DELETE', `trash/${(await elsewhere('DELETE', `spaces/${id}`)).trash_id}`),
+  }
+}
+
+test('/healthz responde 200 sem sessão; a API, sem sessão, continua pedindo a senha', opts, async () => {
+  const res = await fetch(`${base}/healthz`)
+  assert.equal(res.status, 200)
+  assert.deepEqual(await res.json(), { ok: true })
+  assert.equal((await fetch(`${base}/api/spaces`)).status, 401)
+})
+
+test('resposta grande da API vem com gzip quando o navegador pede: o quadro abre com todos os cartões, e a leitura guardada no aparelho é o texto, não os bytes comprimidos', opts, async () => {
+  const N = 150
+  const big = await scratch('Grande')
+  try {
+    const description = 'Conferir medidas, materiais e prazos com o fornecedor antes de fechar o pedido. '.repeat(4)
+    for (let i = 1; i <= N; i++) await big.add(`Tarefa ${i} do espaço grande`, { description })
+    const path = `/api/spaces/${big.id}`
+    const [res] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === 'GET'),
+      big.open(),
+    ])
+    // O servidor só comprime para quem diz que aceita (conferido mais abaixo, por fora): o cabeçalho na resposta que o
+    // navegador recebeu é a prova de que ele pediu.
+    assert.equal((await res.allHeaders())['content-encoding'], 'gzip')
+    assert.equal((await res.json()).tasks.length, N)
+    await until(`os ${N} cartões na tela`, async () => (await cards().count()) === N)
+    await until('a leitura guardada no aparelho, legível', () => guarded(page, path, `Tarefa ${N} do espaço grande`))
+
+    // Por fora do navegador, os bytes que viajam: quem não aceita gzip recebe o texto inteiro.
+    const plain = await fetch(`${base}${path}`, { headers: { cookie, 'accept-encoding': 'identity' } })
+    const packed = await raw(path)
+    assert.equal(plain.headers.get('content-encoding'), null)
+    assert.equal(packed.headers.get('content-encoding'), 'gzip')
+    const [whole, sent] = [Number(plain.headers.get('content-length')), Number(packed.headers.get('content-length'))]
+    assert.equal((await bytes(plain)).length, whole)
+    assert.equal((await packed.json()).tasks.length, N)
+    assert.ok(whole > 50_000 && sent * 4 < whole, `${sent} bytes com gzip, ${whole} sem`)
+  } finally {
+    await big.drop()
+  }
+})
+
+test('Gantt: duas dependências que desceriam pela mesma coluna descem separadas, e o desenho delas fica atrás das barras e dos marcos', opts, async () => {
+  const s = await scratch('Rotas')
+  try {
+    const day = (n: number) => addDays(today(), n)
+    // Duas bloqueadoras que terminam no mesmo dia, um marco no meio do caminho e as duas bloqueadas, uma linha abaixo da
+    // outra: as duas linhas saem do mesmo ponto e, antes desta fase, desciam uma em cima da outra.
+    const a = await s.add('Lixar', { start_date: day(1), due_date: day(3) })
+    const b = await s.add('Emassar', { start_date: day(1), due_date: day(3) })
+    await s.add('Vistoria', { due_date: day(5) })
+    await s.add('Pintar', { start_date: day(6), due_date: day(8), blocked_by: [a.id] })
+    await s.add('Envernizar', { start_date: day(6), due_date: day(8), blocked_by: [b.id] })
+    await s.open('gantt')
+    const bar = (title: string) => page.getByRole('list', { name: 'Tarefas com data' }).getByRole('button', { name: new RegExp(`^${title}, `) })
+    const links = page.locator('svg.gantt-links path')
+    await until('as duas linhas de dependência', async () => (await links.count()) === 2)
+    const d = await links.evaluateAll((list) => list.map((p) => p.getAttribute('d')!))
+    // "M<x> <y>H…": de onde a linha sai. O último "H<x>V" antes da ponta de seta: a coluna por onde ela desce.
+    const from = d.map((path) => Number(/^M([\d.]+) /.exec(path)![1]))
+    const down = d.map((path) => Number(/H([\d.]+)V[\d.]+H[\d.]+M/.exec(path)![1]))
+    assert.equal(from[0], from[1], 'as duas bloqueadoras terminam no mesmo ponto')
+    assert.ok(Math.abs(down[0]! - down[1]!) >= 4, `as descidas ficam a 4 px ou mais uma da outra: ${down.join(' e ')}`)
+    // Nenhum trecho vertical de uma linha fica em cima do de outra: nem a descida, nem o toco de saída da que desvia
+    // (da barra da bloqueadora até a borda da linha dela), que antes ficava em cima da descida da vizinha.
+    const upright = d.flatMap((path, line) => {
+      const [, x0, y0, rest] = /^M([\d.]+) ([\d.]+)(.*?)M/.exec(path)!
+      let [x, y] = [Number(x0), Number(y0)]
+      const out: { line: number; x: number; top: number; bottom: number }[] = []
+      for (const [, axis, n] of rest!.matchAll(/([HV])([\d.]+)/g)) {
+        if (axis === 'H') x = Number(n)
+        else {
+          out.push({ line, x, top: Math.min(y, Number(n)), bottom: Math.max(y, Number(n)) })
+          y = Number(n)
+        }
+      }
+      return out
+    })
+    assert.ok(upright.length >= 3, `uma das duas linhas desvia: ${d.join(' | ')}`)
+    for (const p of upright) for (const q of upright) {
+      assert.ok(p.line === q.line || Math.abs(p.x - q.x) >= 4 || p.bottom <= q.top || q.bottom <= p.top, `trechos verticais sobrepostos: ${d.join(' | ')}`)
+    }
+
+    // Atrás: no ponto do meio do marco e de uma barra, o desenho das linhas está lá, por baixo. O desenho não recebe o
+    // ponteiro (pointer-events: none); só para esta pergunta ele passa a receber, senão não entraria na pilha.
+    const above = (target: Locator) => target.evaluate((el) => {
+      const svg = document.querySelector<SVGElement>('svg.gantt-links')!
+      svg.style.pointerEvents = 'auto'
+      const r = el.getBoundingClientRect()
+      const stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      svg.style.pointerEvents = ''
+      const top = stack.findIndex((e) => el.contains(e))
+      return top >= 0 && stack.indexOf(svg) > top
+    })
+    assert.equal(await bar('Vistoria').evaluate((el) => el.classList.contains('milestone')), true)
+    assert.equal(await above(bar('Vistoria')), true, 'o marco fica por cima do desenho das linhas')
+    assert.equal(await above(bar('Pintar')), true, 'a barra fica por cima do desenho das linhas')
+  } finally {
+    await s.drop()
+  }
+})
+
+test('menu "Filtrar": os grupos "Etiqueta", "Prioridade" e "Prazo" têm rótulo, e a prioridade "Urgente" não liga a etiqueta "urgente"', opts, async () => {
+  const s = await scratch('Filtros')
+  try {
+    await s.add('Com a etiqueta', { tags: ['urgente'] })
+    await s.add('Com a prioridade', { priority: 4 })
+    await s.add('Sem nada')
+    await s.open()
+    const menu = page.getByRole('menu', { name: /^Filtrar/ })
+    const option = (group: string, name: string) => menu.getByRole('group', { name: group, exact: true }).getByRole('menuitemradio', { name, exact: true })
+    await search().getByRole('button', { name: 'Filtrar', exact: true }).click()
+    assert.deepEqual(await menu.getByRole('group').evaluateAll((list) => list.map((g) => g.getAttribute('aria-label'))), ['Etiqueta', 'Prioridade', 'Prazo'])
+    // O rótulo à vista de cada grupo (em maiúsculas pelo CSS; o texto é o mesmo do nome do grupo).
+    assert.deepEqual(await menu.locator('.menu-group').allTextContents(), ['Etiqueta', 'Prioridade', 'Prazo'])
+    assert.ok(await menu.locator('.menu-group').first().isVisible())
+    assert.equal(await option('Etiqueta', 'urgente').count(), 1)
+    assert.equal(await option('Prazo', 'Só atrasadas').count(), 1)
+
+    await option('Prioridade', 'Urgente').click()
+    await same('os cartões na tela', () => cards().allInnerTexts(), ['Com a prioridade'])
+    await search().getByText('1 de 3').waitFor()
+    await search().getByRole('button', { name: 'Filtrar: 1 ligado' }).click()
+    assert.equal(await option('Prioridade', 'Urgente').getAttribute('aria-checked'), 'true')
+    assert.equal(await option('Etiqueta', 'urgente').getAttribute('aria-checked'), 'false')
+    // E o contrário: trocando a prioridade pela etiqueta, o cartão que fica é o outro.
+    await option('Prioridade', 'Urgente').click()
+    await until('os três cartões de volta', async () => (await cards().count()) === 3)
+    await search().getByRole('button', { name: 'Filtrar', exact: true }).click()
+    await option('Etiqueta', 'urgente').click()
+    await same('os cartões na tela', () => cards().allInnerTexts(), ['Com a etiqueta'])
+    await clearFilter()
+    await until('os três cartões de volta', async () => (await cards().count()) === 3)
+  } finally {
+    await s.drop()
+  }
+})
+
+test('aviso do lembrete do dia: o texto e, depois de um "·", o botão "Ver", como no aviso de "Desfazer"', opts, async () => {
+  const s = await scratch('Avisos')
+  // Janela nova = aparelho que ainda não avisou hoje.
+  const p = await sameSession()
+  try {
+    await s.add('Venceu ontem', { due_date: addDays(today(), -1) })
+    await p.goto(s.url('quadro'))
+    /** O texto do aviso, o que vem logo depois dele e o enfeite entre os dois (um ::after: não entra no texto lido). */
+    const parts = (toast: Locator) => toast.locator('> span').evaluate((el) =>
+      [el.textContent, el.nextElementSibling?.textContent, getComputedStyle(el, '::after').content.split(' ')[0]])
+    const notice = p.locator('.toast', { has: p.getByRole('button', { name: 'Ver' }) })
+    await notice.waitFor()
+    const [text, action, dot] = await parts(notice)
+    assert.match(text!, /^\d+ atrasadas?( e \d+ para hoje)?$/)
+    assert.deepEqual([action, dot], ['Ver', '"·"'])
+
+    await cardMenu(p, 'Venceu ontem').click()
+    await p.getByRole('menuitem', { name: 'Excluir', exact: true }).click()
+    const undo = p.locator('.toast', { hasText: 'Tarefa excluída' })
+    await undo.waitFor()
+    assert.deepEqual(await parts(undo), ['Tarefa excluída', 'Desfazer', '"·"'])
+  } finally {
+    await p.context().close()
+    await s.drop()
+  }
+})
+
+test('quadro memorizado: o título mudado no painel aparece no cartão na hora, com o painel ainda aberto', opts, async () => {
+  const s = await scratch('Memo')
+  try {
+    await s.add('Aparar a grama')
+    await s.add('Regar o jardim')
+    await s.open()
+    await card('Aparar a grama').click()
+    const field = dialog('Aparar a grama').getByLabel('Título', { exact: true })
+    await field.fill('Cortar a grama')
+    await saved('PATCH', '/api/tasks/', () => field.press('Enter'))
+    // O painel é uma janela modal: o quadro atrás dele está inerte, e os cartões são lidos pela classe, não pelo papel.
+    await same('os cartões atrás do painel', () => page.locator('.bd-card .bd-title').allInnerTexts(), ['Cortar a grama', 'Regar o jardim'])
+    await closePanel(dialog('Cortar a grama'))
+    await card('Cortar a grama').waitFor()
+  } finally {
+    await s.drop()
+  }
+})
+
+test('link de um espaço criado por fora, com o app já aberto: a tela pergunta ao servidor e abre o espaço; o de um espaço que não existe pergunta uma vez só e volta ao último usado', opts, async () => {
+  const here = await scratch('Daqui')
+  let other: Awaited<ReturnType<typeof scratch>> | undefined
+  try {
+    await here.open()
+    // Criado depois de a tela ler a lista de espaços: ela não o conhece.
+    other = await scratch('De fora')
+    await page.goto(other.url('gantt'))
+    await page.getByRole('heading', { name: 'De fora', level: 1 }).waitFor()
+    assert.equal(new URL(page.url()).hash, `#/e/${other.id}/gantt`)
+
+    let asked = 0
+    const count = (r: { url(): string; method(): string }) => void (new URL(r.url()).pathname === '/api/spaces' && r.method() === 'GET' && asked++)
+    page.on('request', count)
+    await page.goto(`${base}/#/e/999999/docs`)
+    await until('o endereço do último espaço usado, na aba em que ficou', async () => new URL(page.url()).hash === `#/e/${other!.id}/gantt`)
+    await page.getByRole('heading', { name: 'De fora', level: 1 }).waitFor()
+    await sleep(300)
+    page.off('request', count)
+    // Uma pergunta (a sincronia de 60 s pode somar outra); em laço seriam dezenas.
+    assert.ok(asked === 1 || asked === 2, `leituras da lista de espaços: ${asked}`)
+  } finally {
+    await other?.drop()
+    await here.drop()
+  }
+})

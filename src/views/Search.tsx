@@ -22,7 +22,7 @@ export function SearchPalette({ commands, onClose }: { commands: Command[]; onCl
   /** A última resposta do servidor, com a pergunta que ela responde. */
   const [found, setFound] = useState<{ q: string; hits: SearchHit[] } | null>(null)
   const [active, setActive] = useState(0)
-  const { offline } = useNet()
+  const offline = useNet((n) => n.offline)
   const id = useId()
   const list = useRef<HTMLUListElement>(null)
   const q = text.trim()

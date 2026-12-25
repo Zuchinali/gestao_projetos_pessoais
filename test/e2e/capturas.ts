@@ -131,6 +131,11 @@ try {
       await page.getByRole('menuitemradio', { name: 'cliente', exact: true }).click()
       await filtro.getByText(/[1-9]\d* de \d+/).waitFor()
       await foto('quadro-filtro')
+      // O menu aberto, com a etiqueta marcada: os grupos "Etiqueta", "Prioridade" e "Prazo", cada um com o seu rótulo.
+      await filtro.getByRole('button', { name: /^Filtrar/ }).click()
+      await page.getByRole('menu', { name: /^Filtrar/ }).getByRole('group', { name: 'Prioridade' }).waitFor()
+      await foto('filtro-menu')
+      await page.keyboard.press('Escape')
       await filtro.getByRole('button', { name: 'Limpar' }).click()
 
       await page.goto(`${base}/#/e/${espaco.id}/quadro/${tarefa.id}`)

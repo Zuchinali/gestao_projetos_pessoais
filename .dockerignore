@@ -1,7 +1,9 @@
 node_modules
 dist
 data
-.env
+.env*
 .git
-docs
+.worktrees
 .claude
+docs
+test/e2e/capturas

@@ -6,6 +6,23 @@ const MAX_FAILS = 10
 
 export const COOKIE = 'sessao'
 
+/**
+ * O que há de errado com a senha configurada (APP_PASSWORD), ou null. `fatal`: o servidor não sobe.
+ * Em produção o app fica na internet e o mínimo é 12; em casa 8 bastam, com um aviso. A mensagem nunca cita a senha.
+ */
+export function passwordProblem(password: string, production: boolean): { fatal: boolean; message: string } | null {
+  if (password.length >= 12) return null
+  if (production) {
+    return {
+      fatal: true,
+      message:
+        'Em produção (NODE_ENV=production) a senha precisa ter pelo menos 12 caracteres. Defina APP_PASSWORD nas variáveis de ambiente da hospedagem ou do contêiner e suba de novo.',
+    }
+  }
+  if (password.length < 8) return { fatal: true, message: 'Defina APP_PASSWORD com pelo menos 8 caracteres (copie .env.example para .env).' }
+  return { fatal: false, message: 'Aviso: APP_PASSWORD tem menos de 12 caracteres. Serve para uso local; em produção (NODE_ENV=production) o servidor não sobe com ela.' }
+}
+
 const sha256 = (s: string) => createHash('sha256').update(s.normalize('NFC')).digest()
 
 /** Quem tem IPv6 recebe um bloco /64 inteiro: conta como um visitante só. */
@@ -26,16 +43,24 @@ export function createAuth(password: string, now: () => number = Date.now) {
   // a adivinhação é o limite de tentativas.
   const expected = sha256(password)
   const sign = (exp: string) => createHmac('sha256', key).update(`sessao:${exp}`).digest()
-  const fails = new Map<string, { count: number; until: number }>()
+  const fails = new Map<string, { count: number; until: number; told?: true }>()
 
   return {
-    /** Token de sessão, 'wrong' (senha errada) ou 'blocked' (tentativas demais). */
-    login(input: string, address: string): { token: string; maxAge: number } | 'wrong' | 'blocked' {
+    /**
+     * Token de sessão, 'wrong' (senha errada), 'blocked' (tentativas demais) ou 'muted' (bloqueado e já avisado nesta
+     * janela). Só a primeira recusa de cada bloqueio é 'blocked': é a única que quem chama registra, senão qualquer
+     * visitante sem sessão faria o registro crescer sem teto, uma linha por pedido.
+     */
+    login(input: string, address: string): { token: string; maxAge: number } | 'wrong' | 'blocked' | 'muted' {
       const t = now()
       const ip = visitor(address)
       for (const [k, f] of fails) if (f.until <= t) fails.delete(k)
       const f = fails.get(ip)
-      if (f && f.count >= MAX_FAILS) return 'blocked'
+      if (f && f.count >= MAX_FAILS) {
+        if (f.told) return 'muted'
+        f.told = true
+        return 'blocked'
+      }
       if (!timingSafeEqual(sha256(input), expected)) {
         fails.set(ip, { count: (f?.count ?? 0) + 1, until: t + WINDOW_MS })
         return 'wrong'
