@@ -785,7 +785,7 @@ export function createApi(db: DatabaseSync) {
       FROM tasks t JOIN spaces s ON s.id = t.space_id JOIN statuses st ON st.id = t.status_id`
     const item = ({ status_name, status_color, ...t }: Row) =>
       ({ ...showTask(t), status: { name: status_name, color: status_color }, blocked: Boolean(waits.get(t.id!)) }) as unknown as AgendaItem
-    const open = all(`${select} WHERE st.done = 0 AND s.archived = 0 AND (t.due_date <= ? OR t.start_date = ?)`, addDays(today, 7), today)
+    const open = all(`${select} WHERE st.done = 0 AND s.archived = 0 AND (t.due_date <= ? OR t.start_date <= ?)`, addDays(today, 7), today)
       .map(item)
       .sort((a, b) => (a.due_date ?? '9999-99').localeCompare(b.due_date ?? '9999-99') || b.priority - a.priority || a.title.localeCompare(b.title, 'pt-BR'))
     const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString()
@@ -795,9 +795,16 @@ export function createApi(db: DatabaseSync) {
       overdue: open.filter((t) => t.due_date && t.due_date < today),
       today: open.filter((t) => t.due_date === today),
       starts,
+      ongoing: open.filter((t) => t.start_date && t.start_date < today && (!t.due_date || t.due_date > addDays(today, 7))),
       // Com as de `starts` também: um app aberto desde antes de elas existirem continua mostrando todas. A tela tira as repetidas.
       week: open.filter((t) => t.due_date && t.due_date > today && t.due_date <= addDays(today, 7)),
       done: all(`${select} WHERE t.done_at >= ? ORDER BY t.done_at DESC, t.id DESC LIMIT 50`, weekAgo).map(item),
+      idle: all(`
+        SELECT s.id, s.name, s.color, count(*) AS open
+        FROM spaces s JOIN tasks t ON t.space_id = s.id JOIN statuses st ON st.id = t.status_id
+        WHERE s.archived = 0 AND st.done = 0
+        GROUP BY s.id HAVING count(t.start_date) + count(t.due_date) = 0
+        ORDER BY s.position, s.id`) as Agenda['idle'],
     }
   }
 

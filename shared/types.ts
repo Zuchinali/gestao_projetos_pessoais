@@ -72,9 +72,13 @@ export type AgendaItem = Task & {
   blocked: boolean
 }
 /** Tarefas de todos os espaços não arquivados: `overdue`, `today` e `week` (amanhã até hoje + 7) são as não concluídas, por
- * prazo, prioridade e título; `starts` são as que começam hoje e não vencem hoje (não se repetem em `week`); `done` são
- * as concluídas nos últimos 7 dias, da mais recente à mais antiga, até 50. */
-export type Agenda = { overdue: AgendaItem[]; today: AgendaItem[]; starts: AgendaItem[]; week: AgendaItem[]; done: AgendaItem[] }
+ * prazo, prioridade e título; `starts` são as que começam hoje e não vencem hoje (também em `week`, se vencem até lá);
+ * `ongoing` são as que já começaram e não estão em nenhuma das outras; `done` são as concluídas nos últimos 7 dias, da
+ * mais recente à mais antiga, até 50. `idle` são os espaços com tarefa aberta (`open`, quantas) e nenhuma com data. */
+export type Agenda = {
+  overdue: AgendaItem[]; today: AgendaItem[]; starts: AgendaItem[]; ongoing: AgendaItem[]; week: AgendaItem[]; done: AgendaItem[]
+  idle: { id: number; name: string; color: string; open: number }[]
+}
 
 export type DocMeta = { id: number; space_id: number; title: string; updated_at: string; rev: number; /** No topo da lista. */ pinned: boolean }
 export type Doc = DocMeta & { content: string }

@@ -26,3 +26,9 @@ button.today-check { border: 1px solid var(--line-strong); color: var(--ink-dim)
   .today { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
 }
 .today-later { flex: none; }
+/* O próximo passo, numa linha só: a tarefa aberta mostra o resto. */
+.today-step { margin: 0; overflow: hidden; color: var(--ink-dim); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.today-idle > summary { min-height: var(--tap); align-content: center; color: var(--ink-dim); cursor: pointer; }
+.today-idle > p { margin: 0 0 8px; color: var(--ink-dim); font-size: 14px; }
+.today-idle .today-row { align-items: center; padding-left: 12px; }
+.today-idle .today-title { flex: 1; min-width: 0; }

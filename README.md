@@ -12,7 +12,9 @@ O que dá para fazer:
 - **Docs**: textos em Markdown, com histórico de versões. Dá para fixar, duplicar, mover de espaço, imprimir (ou salvar em
   PDF) e ver os anexos.
 - **Bookmarks**: links guardados, com busca.
-- **Tela Hoje e lembretes**: o que está atrasado, o que vence ou começa hoje e os próximos 7 dias, dia a dia, com "Adiar".
+- **Tela Hoje e lembretes**: o que está atrasado, o que vence ou começa hoje, o que está em andamento e os
+  próximos 7 dias, dia a dia, com "Adiar" e o próximo passo de cada tarefa. No fim, os projetos sem nenhuma data. No menu
+  da tarefa, "Fazer hoje" a traz para cá sem mexer no prazo.
 - **Caixa de entrada**: anotar uma ideia na hora e organizar depois. No Android, o app também aparece em "Compartilhar".
 - **Aviso da manhã** com o app fechado, e **prazos no Google Agenda** por um endereço particular.
 - **Backups pela tela**: baixar, voltar para uma cópia, e um lembrete de quando foi o último.
@@ -21,7 +23,7 @@ O que dá para fazer:
 - **Anexos**: arquivos e imagens nas tarefas e nos docs.
 - **Busca em tudo** com Ctrl+K, inclusive subtarefas e nomes de anexos. Aberta, já mostra o que você viu por último.
 - **Lixeira de 30 dias**, com "Desfazer" na hora de excluir.
-- **Arquivar um espaço**: ele sai da frente e da tela Hoje, sem ser apagado.
+- **Arquivar um espaço**: ele sai da frente e da tela Hoje, sem ser apagado. Se ainda há tarefa aberta, o app avisa antes.
 - **Instalar como app** e abrir sem conexão. Os espaços e os textos dos docs são copiados sozinhos para o aparelho; as imagens e os anexos, não. No celular, o botão "Instalar app" fica no menu de espaços; no iPhone ele mostra o caminho.
 - **Temas claro, escuro e automático** (o do aparelho).
 

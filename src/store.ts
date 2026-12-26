@@ -417,9 +417,11 @@ export async function uncomplete(item: Pick<Task, 'id' | 'space_id' | 'status_id
   return write('POST', `tasks/${item.id}/move`, () => ({ status_id: item.status_id, before_id: below?.id ?? null }))
 }
 
-/** Tira a tarefa das listas de abertas. */
-const leave = (d: Agenda, id: number): Agenda =>
-  ({ ...d, overdue: without(d.overdue, id), today: without(d.today, id), starts: without(d.starts, id), week: without(d.week, id) })
+/** Tira a tarefa das listas de abertas. (A resposta guardada no aparelho pode ser de antes de `ongoing` existir.) */
+const leave = (d: Agenda, id: number): Agenda => ({
+  ...d, overdue: without(d.overdue, id), today: without(d.today, id), starts: without(d.starts, id),
+  ongoing: without(d.ongoing ?? [], id), week: without(d.week, id),
+})
 
 /** A tela Hoje: as tarefas com prazo de todos os espaços (GET agenda). */
 export function useAgenda() {
@@ -459,26 +461,56 @@ export function useAgenda() {
       },
       /**
        * Adia a tarefa para `day`, com "Adiada para … · Desfazer". O que anda é o prazo; na tarefa que está na lista por
-       * começar hoje, é o início, e o prazo vai junto.
+       * começar hoje, é o início, e o prazo só vai junto se o dia novo passar dele.
+       * Se com o prazo novo alguém que depende dela começaria antes de ela terminar, um segundo aviso oferece "Empurrar N
+       * junto", como no Quadro. Ele vem depois porque a agenda não traz quem depende de quem: o espaço é lido então.
        */
       postpone: (item: AgendaItem, day: string) => {
         const starts = item.start_date === today()
-        const patch = starts
-          ? { start_date: day, due_date: item.due_date && addDays(item.due_date, toDay(day) - toDay(item.start_date!)) }
+        const patch: Partial<Dates> = starts
+          ? item.due_date && day <= item.due_date ? { start_date: day } : { start_date: day, due_date: item.due_date && addDays(item.due_date, toDay(day) - toDay(item.start_date!)) }
           : duePatch(item, day)
         const saved = mutate((d) => leave(d, item.id), () => write<Task>('PATCH', `tasks/${item.id}`, () => patch))
-        void saved.then((ok) => ok && reload())
-        toast(`Adiada para ${formatDue(day).toLowerCase()}`, 'info', {
-          action: {
-            label: 'Desfazer',
-            run: async () => {
-              warnOffline('a data de antes volta')
-              if (!(await saved)) return
-              await write('PATCH', `tasks/${item.id}`, () => ({ start_date: item.start_date, due_date: item.due_date })).catch(refused)
-              reloadAll()
-            },
+        /** As datas de antes: a dela e, depois de "Empurrar junto", as das outras. O Desfazer dos dois avisos devolve todas. */
+        const before: Dates[] = [item]
+        let undone = false
+        const undo = {
+          label: 'Desfazer',
+          run: async () => {
+            if (undone) return // já desfeito pelo outro aviso
+            undone = true
+            warnOffline('as datas de antes voltam')
+            if (!(await saved)) return
+            await Promise.all(before.map((t) =>
+              write('PATCH', `tasks/${t.id}`, () => ({ start_date: t.start_date, due_date: t.due_date })).catch(refused)))
+            reloadAll()
           },
+        }
+        void saved.then(async (ok) => {
+          if (!ok) return
+          void reload()
+          if (patch.due_date === undefined) return
+          await writesIdle()
+          const space = await read<SpaceData>(`spaces/${item.space_id}`).catch(() => null)
+          const later = space ? pushed(space.tasks, space.statuses, item.id) : []
+          if (!later.length || undone) return
+          const one = later.length === 1
+          const title = item.title.trim() || 'Sem título'
+          const name = `“${title.length > 40 ? `${title.slice(0, 40).trim()}…` : title}”`
+          toast(one ? `1 tarefa que depende de ${name} começaria antes` : `${later.length} tarefas que dependem de ${name} começariam antes`, 'info', {
+            action: [undo, {
+              label: `Empurrar ${later.length} junto`,
+              run: async () => {
+                if (undone) return
+                before.push(...later.flatMap((t) => space!.tasks.find((s) => s.id === t.id) ?? []))
+                toast(one ? '1 tarefa empurrada' : `${later.length} tarefas empurradas`, 'info', { action: undo })
+                await Promise.all(later.map(({ id, ...dates }) => write('PATCH', `tasks/${id}`, () => dates).catch(refused)))
+                reloadAll()
+              },
+            }],
+          })
         })
+        toast(`Adiada para ${formatDue(day).toLowerCase()}`, 'info', { action: undo })
         return saved
       },
     }),

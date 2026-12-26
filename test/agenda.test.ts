@@ -21,7 +21,7 @@ function banco() {
     return { id: id as number, colunas, nova }
   }
   const agenda = (xToday = ''): Agenda => call('GET', 'agenda', {}, xToday)
-  const titulos = (a: Agenda) => Object.fromEntries(Object.entries(a).map(([faixa, itens]) => [faixa, itens.map((t) => t.title)]))
+  const titulos = (a: Agenda) => Object.fromEntries(Object.entries(a).map(([faixa, itens]) => [faixa, itens.map((t) => ('title' in t ? t.title : t.name))]))
   /** Faz de conta que a tarefa foi concluída há `dias` dias. */
   const concluidaHa = (id: number, dias: number) =>
     db.prepare('UPDATE tasks SET done_at = ? WHERE id = ?').run(new Date(Date.now() - dias * 86_400_000).toISOString(), id)
@@ -30,8 +30,8 @@ function banco() {
 
 test('agenda vazia', () => {
   const { agenda, espaco } = banco()
-  espaco('Casa').nova('sem prazo', null)
-  assert.deepEqual(agenda(), { overdue: [], today: [], starts: [], week: [], done: [] })
+  espaco('Casa')
+  assert.deepEqual(agenda(), { overdue: [], today: [], starts: [], ongoing: [], week: [], done: [], idle: [] })
 })
 
 test('faixas: atrasadas, hoje, próximos 7 dias e concluídas na semana, de todos os espaços', () => {
@@ -59,8 +59,10 @@ test('faixas: atrasadas, hoje, próximos 7 dias e concluídas na semana, de todo
     overdue: ['atrasada há muito', 'atrasada de ontem'],
     today: ['de hoje', 'de hoje, em andamento'],
     starts: [],
+    ongoing: [],
     week: ['de amanhã', 'daqui a 7 dias'],
     done: ['concluída agora, com prazo vencido', 'concluída há 3 dias, sem prazo', 'concluída há quase 7 dias'],
+    idle: [],
   })
 })
 
@@ -129,11 +131,46 @@ test('o hoje é o do aparelho (X-Today), quando está perto do servidor', () => 
   casa.nova('de hoje', HOJE)
   casa.nova('de amanhã', dia(1))
   casa.nova('daqui a 8 dias', dia(8))
-  const vazia = { overdue: [], today: [], starts: [], week: [], done: [] }
+  const vazia = { overdue: [], today: [], starts: [], ongoing: [], week: [], done: [], idle: [] }
   assert.deepEqual(titulos(agenda()), { ...vazia, today: ['de hoje'], week: ['de amanhã'] })
   assert.deepEqual(titulos(agenda(dia(1))), { ...vazia, overdue: ['de hoje'], today: ['de amanhã'], week: ['daqui a 8 dias'] })
   assert.deepEqual(titulos(agenda(dia(-1))), { ...vazia, week: ['de hoje', 'de amanhã'] })
   assert.deepEqual(titulos(agenda(dia(3))), titulos(agenda()), 'distante: ignorado')
+})
+
+test('em andamento: já começou e não está em outra faixa', () => {
+  const { agenda, espaco, titulos } = banco()
+  const casa = espaco('Casa')
+  casa.nova('começou, vence longe', dia(21), { start_date: dia(-1) })
+  casa.nova('começou, sem prazo', null, { start_date: dia(-30) })
+  casa.nova('começou, vence na semana', dia(7), { start_date: dia(-1) })
+  casa.nova('começou, atrasada', dia(-1), { start_date: dia(-3) })
+  casa.nova('começa hoje', null, { start_date: HOJE })
+  casa.nova('começa amanhã', dia(21), { start_date: dia(1) })
+  casa.nova('concluída', dia(21), { start_date: dia(-1), status_id: casa.colunas[2] })
+  assert.deepEqual(titulos(agenda()), {
+    overdue: ['começou, atrasada'], today: [], starts: ['começa hoje'], ongoing: ['começou, vence longe', 'começou, sem prazo'],
+    week: ['começou, vence na semana'], done: ['concluída'], idle: [],
+  })
+})
+
+test('sem próxima data: só os espaços em uso, com tarefa aberta e nenhuma aberta com data', () => {
+  const { agenda, call, espaco } = banco()
+  const parado = espaco('Parado')
+  parado.nova('ideia', null)
+  parado.nova('outra', null)
+  parado.nova('feita, com prazo', dia(3), { status_id: parado.colunas[2] })
+  espaco('Vazio')
+  const pronto = espaco('Pronto')
+  pronto.nova('feita', null, { status_id: pronto.colunas[2] })
+  const comPrazo = espaco('Com prazo')
+  comPrazo.nova('sem data', null)
+  comPrazo.nova('longe', dia(90))
+  espaco('Com início').nova('começa', null, { start_date: dia(90) })
+  const arquivado = espaco('Arquivado')
+  arquivado.nova('ideia', null)
+  call('PATCH', `spaces/${arquivado.id}`, { archived: true })
+  assert.deepEqual(agenda().idle.map((s) => ({ ...s })), [{ id: parado.id, name: 'Parado', color: '#2f6fde', open: 2 }])
 })
 
 test('agenda só responde a GET', () => {

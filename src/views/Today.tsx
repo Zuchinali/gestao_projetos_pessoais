@@ -9,7 +9,7 @@ import { announce, BlockedBadge, colorVar, Dialog, EmptyState, Field, IconButton
 import { PriorityFlag } from './TaskPanel.tsx'
 import './Today.css'
 
-type Section = { key: keyof Agenda; title: string; items: AgendaItem[] }
+type Section = { key: Exclude<keyof Agenda, 'idle'>; title: string; items: AgendaItem[] }
 /** As listas na ordem da tela; os próximos 7 dias viram uma seção por dia. */
 function sections(agenda: Agenda): Section[] {
   // O servidor repete na semana as que começam hoje.
@@ -19,11 +19,15 @@ function sections(agenda: Agenda): Section[] {
     { key: 'overdue', title: 'Atrasadas', items: agenda.overdue },
     { key: 'today', title: 'Hoje', items: agenda.today },
     { key: 'starts', title: 'Começam hoje', items: agenda.starts },
+    // A resposta guardada no aparelho pode ser de antes de esta lista existir.
+    { key: 'ongoing', title: 'Em andamento', items: agenda.ongoing ?? [] },
     ...days.map((day): Section => ({ key: 'week', title: dayTitle(day), items: week.filter((t) => t.due_date === day) })),
     { key: 'done', title: 'Concluídas na semana', items: agenda.done },
   ]
   return list.filter((s) => s.items.length > 0)
 }
+/** O primeiro passo ainda não feito da tarefa. */
+const nextStep = (item: AgendaItem) => item.subtasks.find((s) => !s.done && s.title.trim())?.title
 const titleOf = (item: AgendaItem) => item.title.trim() || 'Sem título'
 
 /**
@@ -70,6 +74,7 @@ export function Today({ agenda, complete, postpone }: {
   }
 
   const shown = sections(agenda)
+  const idle = agenda.idle ?? []
   return (
     <div ref={root} className="today" tabIndex={-1}>
       {permission && (
@@ -88,6 +93,7 @@ export function Today({ agenda, complete, postpone }: {
           <ul className="today-list">
             {items.map((item) => {
               const title = titleOf(item)
+              const step = key === 'done' ? undefined : nextStep(item)
               const priority = PRIORITIES.find((p) => p.value === item.priority)!.label
               return (
                 <li key={item.id} data-row={item.id} className="today-row">
@@ -101,6 +107,7 @@ export function Today({ agenda, complete, postpone }: {
                   )}
                   <div className="today-main">
                     <a className="today-title" href={href({ spaceId: item.space_id, tab: 'quadro', itemId: item.id })}>{title}</a>
+                    {step && <p className="today-step">Próximo: {step}</p>}
                     <div className="today-meta">
                       <span><span className="sr-only">Espaço: </span>{item.space}</span>
                       <span className="status" style={colorVar(item.status.color)}><span>{item.status.name}</span></span>
@@ -118,7 +125,8 @@ export function Today({ agenda, complete, postpone }: {
                       {key !== 'done' && item.blocked && <BlockedBadge />}
                     </div>
                   </div>
-                  {key !== 'done' && (
+                  {/* A que está em andamento não tem prazo perto: não há o que adiar. */}
+                  {key !== 'done' && key !== 'ongoing' && (
                     <Menu
                       label={`Adiar ${title}`} className="icon-btn today-later" trigger={<Clock size={16} />}
                       items={[
@@ -136,6 +144,22 @@ export function Today({ agenda, complete, postpone }: {
           </ul>
         </section>
       ))}
+      {idle.length > 0 && (
+        <details className="today-idle">
+          <summary>Sem próxima data ({idle.length})</summary>
+          <p>Espaços em que nenhuma tarefa aberta tem início ou prazo.</p>
+          <ul className="today-list">
+            {idle.map((s) => (
+              <li key={s.id} className="today-row">
+                <a className="today-title" href={href({ spaceId: s.id, tab: 'quadro' })}>
+                  <span className="dot" style={colorVar(s.color)} /> {s.name}
+                </a>
+                <span className="today-meta">{s.open === 1 ? '1 aberta' : `${s.open} abertas`}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {picking && (
         <PickDay
           item={picking} onClose={() => setPicking(null)}

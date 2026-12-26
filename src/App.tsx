@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import type { Space, SpaceData, Task } from '../shared/types.ts'
-import { copyForOffline, getNet, leaveLater, login, logout, read, useNet } from './api.ts'
+import { copyForOffline, getNet, leaveLater, login, logout, readOrLast, useNet } from './api.ts'
 import { today } from './dates.ts'
 import { filterTasks, inherit, isFiltering, NO_FILTER, toggle, type TaskFilter } from './filter.ts'
 import { installApp, useInstall, watchVersion } from './pwa.ts'
@@ -376,8 +376,32 @@ function Shell() {
     // No setTimeout, porque só dá para focar depois de a janela da pergunta fechar e a linha sair da tela.
     setTimeout(() => next?.focus())
   }
-  function setArchived(s: Space, on: boolean) {
-    focusNeighbour(s)
+  /** O que há no espaço. A leitura que falha ou demora (sem conexão ela fica tentando) não segura quem pergunta: null. */
+  const peek = (s: Space) => Promise.race([
+    readOrLast<SpaceData>(`spaces/${s.id}`).catch(() => null),
+    new Promise<null>((r) => setTimeout(r, 2000, null)),
+  ])
+  /** A leitura antes de arquivar pode demorar: um segundo toque nesse meio-tempo não vale. */
+  const archiving = useRef(false)
+  async function setArchived(s: Space, on: boolean) {
+    if (on) {
+      if (archiving.current) return
+      archiving.current = true
+      const data = await peek(s)
+      archiving.current = false
+      if (getNet().locked) return
+      const open = data?.tasks.filter((t) => !data.statuses.find((c) => c.id === t.status_id)?.done) ?? []
+      const due = open.filter((t) => t.due_date).length
+      if (open.length && !(await confirmDialog({
+        title: `Arquivar "${s.name}"?`,
+        message: `Ainda há ${open.length === 1 ? '1 tarefa aberta' : `${open.length} tarefas abertas`}${due ? `, ${due} com prazo` : ''}. ` +
+          `Com o espaço arquivado, ${open.length === 1 ? 'ela não aparece' : 'elas não aparecem'} na tela Hoje, no aviso da manhã nem no calendário.`,
+        action: 'Arquivar', danger: false,
+      }))) return
+    }
+    // Quem já foi para outro lugar enquanto se lia fica onde está.
+    const at = document.activeElement
+    if (!at || at === document.body || nav.current?.contains(at)) focusNeighbour(s)
     void archive(s.id, on)
   }
   async function save(values: Pick<Space, 'name' | 'color' | 'icon'>) {
@@ -389,11 +413,9 @@ function Shell() {
     } else if (editing) await update(editing.id, values)
   }
   async function confirmRemove(s: Space) {
-    // O que vai junto, em números. A leitura que falha ou demora (sem conexão ela fica tentando) não segura a pergunta.
-    const data = await Promise.race([
-      read<SpaceData>(`spaces/${s.id}`).catch(() => null),
-      new Promise<null>((r) => setTimeout(r, 2000, null)),
-    ])
+    // O que vai junto, em números. Sem conexão eles podem ser velhos, e a pergunta não pode dizer "vazio" sem saber.
+    const seen = await peek(s)
+    const data = getNet().offline ? null : seen
     // A sessão venceu e a tela de senha entrou: a pergunta não abre por cima dela. Depois de entrar, é pedir de novo.
     if (getNet().locked) return
     const count = (list: unknown[], one: string) => (list.length ? [`${list.length} ${one}${list.length > 1 ? 's' : ''}`] : [])
@@ -469,11 +491,11 @@ function Shell() {
           items={[
             { label: 'Editar', icon: <Pencil size={16} />, onSelect: () => setEditing(s) },
             ...(s.archived
-              ? [{ label: 'Desarquivar', icon: <ArchiveRestore size={16} />, onSelect: () => setArchived(s, false) }]
+              ? [{ label: 'Desarquivar', icon: <ArchiveRestore size={16} />, onSelect: () => void setArchived(s, false) }]
               : [
                   { label: 'Mover para cima', icon: <ArrowUp size={16} />, disabled: i === 0, onSelect: () => void move(s.id, active[i - 1]!.id) },
                   { label: 'Mover para baixo', icon: <ArrowDown size={16} />, disabled: i === active.length - 1, onSelect: () => void move(s.id, active[i + 2]?.id ?? null) },
-                  { label: 'Arquivar', icon: <Archive size={16} />, onSelect: () => setArchived(s, true) },
+                  { label: 'Arquivar', icon: <Archive size={16} />, onSelect: () => void setArchived(s, true) },
                 ]),
             'separator',
             { label: 'Excluir', icon: <Trash2 size={16} />, danger: true, onSelect: () => void confirmRemove(s) },

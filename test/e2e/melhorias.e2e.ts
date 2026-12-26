@@ -137,6 +137,58 @@ describe('melhorias', { concurrency: 4 }, () => {
     await s.context.close()
   })
 
+  test('Hoje: em andamento, próximo passo, adiar o início sem mexer no prazo, "Empurrar junto" e projeto sem data', opts, async () => {
+    const s = await setup('Obra')
+    const d = (n: number) => addDays(today(), n)
+    await s.add('Obra em curso', {
+      start_date: d(-1), due_date: d(21), subtasks: [{ id: 'a', title: 'medir', done: true }, { id: 'b', title: 'comprar tinta', done: false }],
+    })
+    await s.add('Obra começa', { start_date: today(), due_date: d(5) })
+    const first = await s.add('Obra parede', { due_date: today() })
+    await s.add('Obra pintura', { start_date: today(), due_date: d(2), blocked_by: [first.id] })
+    const idle = await setup('Obra parada')
+    await idle.add('um dia')
+    await s.page.goto(`${base}/#/hoje`)
+    const section = (heading: string) => s.page.locator('.today section').filter({ has: s.page.locator('h2', { hasText: heading }) })
+    const going = section('Em andamento').locator('.today-row', { hasText: 'Obra em curso' })
+    await going.getByText('Próximo: comprar tinta').waitFor()
+    assert.equal(await going.getByRole('button', { name: /^Adiar/ }).count(), 0)
+
+    await s.page.getByRole('button', { name: 'Adiar Obra começa' }).click()
+    await menu(s.page, 'Amanhã').click()
+    await until('só o início andou', async () => { const t = await s.task('Obra começa'); return t.start_date === d(1) && t.due_date === d(5) })
+
+    // Quem depende dela começaria antes: o segundo aviso oferece empurrar, e o Desfazer devolve as duas.
+    await s.page.getByRole('button', { name: 'Adiar Obra parede' }).click()
+    await menu(s.page, 'Amanhã').click()
+    const offer = toast(s.page, '1 tarefa que depende de “Obra parede” começaria antes')
+    await offer.getByRole('button', { name: 'Desfazer' }).click()
+    await until('a parede de volta', async () => (await s.task('Obra parede')).due_date === today())
+    await section('Hoje').locator('.today-row', { hasText: 'Obra parede' }).waitFor()
+    await s.page.getByRole('button', { name: 'Adiar Obra parede' }).click()
+    await menu(s.page, 'Amanhã').click()
+    await offer.getByRole('button', { name: 'Empurrar 1 junto' }).click()
+    await until('a pintura empurrada', async () => { const t = await s.task('Obra pintura'); return t.start_date === d(1) && t.due_date === d(3) })
+    await undo(s.page, '1 tarefa empurrada')
+    await until('as duas de volta', async () => {
+      const [a, b] = [await s.task('Obra parede'), await s.task('Obra pintura')]
+      return a.due_date === today() && b.start_date === today() && b.due_date === d(2)
+    })
+
+    await s.page.getByText(/^Sem próxima data \(\d+\)$/).click()
+    await s.page.locator('.today-idle').getByRole('link', { name: 'Obra parada' }).click()
+    await s.page.getByRole('heading', { name: 'Obra parada', level: 1 }).waitFor()
+
+    // "Fazer hoje": só o início muda. Depois disso ela já está na tela Hoje, e o item fica desligado.
+    await s.page.getByRole('button', { name: 'Opções de um dia' }).click()
+    await menu(s.page, 'Fazer hoje').click()
+    await until('o início', async () => { const t = await idle.task('um dia'); return t.start_date === today() && t.due_date === null })
+    await s.page.getByRole('button', { name: 'Opções de um dia' }).click()
+    assert.ok(await s.page.getByRole('menuitem', { name: 'Fazer hoje' }).isDisabled())
+    await idle.context.close()
+    await s.context.close()
+  })
+
   test('Quadro: concluir pelo círculo avisa quem foi liberada e tem Desfazer; ordenar a coluna; prazo pelo menu do cartão', opts, async () => {
     const s = await setup('Círculo')
     const a = await s.add('primeira', { due_date: addDays(today(), 5), priority: 1 })
@@ -449,6 +501,13 @@ describe('melhorias', { concurrency: 4 }, () => {
 
     await side.getByRole('button', { name: 'Opções de Gaveta' }).click()
     await menu(s.page, 'Arquivar').click()
+    const ask = s.page.getByRole('alertdialog', { name: 'Arquivar "Gaveta"?' })
+    await ask.getByText('Ainda há 1 tarefa aberta, 1 com prazo.').waitFor()
+    await ask.getByRole('button', { name: 'Cancelar' }).click()
+    assert.equal((await api('GET', 'spaces')).find((x: any) => x.id === s.id).archived, false, 'cancelar não arquiva')
+    await side.getByRole('button', { name: 'Opções de Gaveta' }).click()
+    await menu(s.page, 'Arquivar').click()
+    await ask.getByRole('button', { name: 'Arquivar' }).click()
     await side.getByText(/^Arquivados \(\d+\)$/).waitFor()
     await until('arquivado', async () => (await api('GET', 'spaces')).find((x: any) => x.id === s.id).archived)
     await undo(s.page, 'Espaço arquivado')

@@ -1,7 +1,7 @@
-import { CalendarDays, CopyPlus, FolderInput, Link } from 'lucide-react'
+import { CalendarCheck, CalendarDays, CopyPlus, FolderInput, Link } from 'lucide-react'
 import { useSyncExternalStore } from 'react'
 import type { Space, Task } from '../../shared/types.ts'
-import { duePatch, dueShortcuts, formatDue } from '../dates.ts'
+import { duePatch, dueShortcuts, formatDue, today } from '../dates.ts'
 import { href } from '../router.ts'
 import type { SpaceStore } from '../store.ts'
 import { colorVar, copyText, Dialog, toast, type MenuItem } from '../ui.tsx'
@@ -40,7 +40,15 @@ export const dueItems = (store: SpaceStore, task: Task): MenuItem => ({
 export function taskActions(store: SpaceStore, task: Task, { onLeave }: { onLeave?: () => void } = {}): MenuItem[] {
   // Tarefa ainda não gravada (id provisório): não há o que copiar, mover nem para onde apontar.
   const disabled = task.id < 0
+  const done = store.data?.statuses.find((s) => s.id === task.status_id)?.done
+  // Com início ou prazo até hoje ela já está na tela Hoje.
+  const there = [task.start_date, task.due_date].some((date) => date && date <= today())
   return [
+    {
+      // Muda só o início: o prazo combinado fica como está.
+      label: 'Fazer hoje', icon: <CalendarCheck size={16} />, disabled: disabled || done || there,
+      onSelect: () => void store.changeDates(task.id, { start_date: today() }, 'Começa hoje'),
+    },
     {
       label: 'Duplicar', icon: <CopyPlus size={16} />, disabled,
       onSelect: async () => {
