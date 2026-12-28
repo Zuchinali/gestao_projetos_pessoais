@@ -51,7 +51,7 @@ Perdesse texto digitado, um arraste "voltasse" sozinho, ou fosse inutilizável n
 # Rodada 2
 
 **Status:** as seis fases foram implementadas entre 2026-12-24 e 2026-12-25.
-Plano: `docs/superpowers/plans/2026-12-24-rodada-2.md`. Como usar e operar: `README.md`.
+Plano: `docs/superpowers/plans/2026-12-24-rodada-2.md`. Como usar e operar: `docs/MANUAL.md`.
 
 ## Intenção
 Passar de "o básico bem feito" para "muito bom em tudo", sem mudar o tamanho da ideia. Quatro resultados:
@@ -182,7 +182,7 @@ Com 1.000 tarefas semeadas, num espaço de 600 tarefas com 500 numa coluna (25/1
 - Filtro: 10 ms por tecla. Abrir o painel de uma tarefa ou o Gantt: menos de 0,1 s.
 - Com o processador 4 vezes mais lento (simulação): abrir leva 1,3 s e pegar um cartão, 1,2 s.
 
-Como repetir: `test/e2e/medir.ts` (veja o README).
+Como repetir: `test/e2e/medir.ts` (veja `docs/MANUAL.md`).
 
 ## Decisões técnicas da rodada 2
 - **Servidor continua sem dependências**: só módulos do Node. A única dependência nova é de desenvolvimento
