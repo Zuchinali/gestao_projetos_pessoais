@@ -100,3 +100,7 @@ A especificação e os planos foram escritos com apoio de IA (Claude Code) e fic
 
 Uma pessoa, uma senha, uma instância: não há contas nem permissões. A lista completa está no
 [manual](docs/MANUAL.md#limites-conhecidos).
+
+## Licença
+
+[MIT](LICENSE). As fontes em `src/fonts/` (Inter e JetBrains Mono) são de seus autores e seguem a SIL Open Font License 1.1.
