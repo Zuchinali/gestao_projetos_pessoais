@@ -4,6 +4,7 @@ import { createApp, listenError, missingVolume } from './app.ts'
 import { passwordProblem } from './auth.ts'
 import { backupPlace, startBackups } from './backup.ts'
 import { openDb } from './db.ts'
+import { startFluxio } from './fluxio.ts'
 import { startPush } from './push.ts'
 
 /** Recusa subir: uma mensagem curta, sem pilha de erro, e código de saída 1. */
@@ -30,6 +31,7 @@ if (noVolume) stop(noVolume)
 const db = openDb(dbPath)
 startBackups(db, dbPath)
 startPush(db)
+startFluxio(db, process.env)
 const server = createApp({
   db,
   password,
