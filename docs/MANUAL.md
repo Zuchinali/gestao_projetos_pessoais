@@ -90,6 +90,7 @@ a porta. Feche o outro, ou escolha outra porta no `.env` (por exemplo `PORT=3001
 | `NODE_ENV` | Com o valor `production`, exige senha de 12 e a pasta do banco já criada. | Modo de uso em casa. |
 | `CLIENT_IP_HEADER` | Só quando há um proxy na frente do app: o cabeçalho com o endereço de quem acessa. | Em casa, deixe sem. |
 | `FLUXIO_URL`, `FLUXIO_TOKEN`, `FLUXIO_SPACE_ID` | Transformar o feedback do Fluxio em cards: veja "Feedback do Fluxio". | Desligado. |
+| `AIPLANNER_URL`, `AIPLANNER_TOKEN`, `AIPLANNER_SPACE_ID` | Transformar o feedback do Ai Planner em cards: veja "Feedback do Ai Planner". | Desligado. |
 
 ## Atualizar
 
@@ -247,6 +248,20 @@ Para ligar, defina as três variáveis no painel da hospedagem (ou no `.env`) e 
 - Card editado, movido ou excluído não é recriado, nem depois de voltar a um backup.
 - Se o Fluxio estiver fora do ar, o que faltou entra depois. O motivo da falha fica no registro do servidor.
 - O token também abre as métricas do Fluxio: trate como senha. Para trocar, mude nos dois lados.
+
+## Feedback do Ai Planner
+
+Funciona como o do Fluxio, com outras três variáveis e uma diferença: **o card traz o e-mail de quem enviou**, junto da
+tela e da hora. Quem mandou só a categoria aparece como "Elogio: (sem texto)". Os dois podem ficar ligados ao mesmo tempo.
+
+| Variável | Valor |
+|---|---|
+| `AIPLANNER_URL` | O endereço publicado do Ai Planner, com `https://` e terminando em `/api`. |
+| `AIPLANNER_TOKEN` | O mesmo valor do segredo `FEEDBACK_EXPORT_TOKEN` do Ai Planner (32 caracteres ou mais). |
+| `AIPLANNER_SPACE_ID` | O número no endereço do espaço: em `#/e/3/quadro`, é `3`. |
+
+- O token abre o texto e o e-mail de todos os feedbacks: trate como senha.
+- Quem excluir a conta no Ai Planner continua nos cards: procure o e-mail na busca e exclua à mão.
 
 ## Trocar a senha
 
