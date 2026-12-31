@@ -89,6 +89,7 @@ a porta. Feche o outro, ou escolha outra porta no `.env` (por exemplo `PORT=3001
 | `BACKUP_DIR` | Onde ficam os backups automáticos. | Pasta `backups` ao lado do banco. |
 | `NODE_ENV` | Com o valor `production`, exige senha de 12 e a pasta do banco já criada. | Modo de uso em casa. |
 | `CLIENT_IP_HEADER` | Só quando há um proxy na frente do app: o cabeçalho com o endereço de quem acessa. | Em casa, deixe sem. |
+| `FLUXIO_URL`, `FLUXIO_TOKEN`, `FLUXIO_SPACE_ID` | Transformar o feedback do Fluxio em cards: veja "Feedback do Fluxio". | Desligado. |
 
 ## Atualizar
 
@@ -227,6 +228,25 @@ Em **Ajustes → Prazos no calendário**, crie o endereço e adicione-o ao Googl
 - Precisa do app publicado: o Google não alcança o `localhost`.
 - **Quem tiver o endereço lê os títulos e os prazos, sem senha.** "Trocar endereço" e "Desligar" cortam o antigo na hora.
 - O Google relê o endereço quando quer: uma mudança pode levar horas para aparecer.
+
+## Feedback do Fluxio
+
+A cada 5 minutos o servidor busca o feedback novo do Fluxio e cria um card para cada um, no fim da primeira coluna não
+concluída do espaço escolhido. O título traz o tipo e a primeira linha ("Bug: O botão não responde"); a descrição, o
+resto da mensagem, a página e a hora. Quem enviou não aparece no card. Na primeira vez entram também os antigos, até 500.
+
+Para ligar, defina as três variáveis no painel da hospedagem (ou no `.env`) e suba de novo:
+
+| Variável | Valor |
+|---|---|
+| `FLUXIO_URL` | O endereço publicado do Fluxio, com `https://`. |
+| `FLUXIO_TOKEN` | O mesmo valor da variável `ADMIN_METRICS_TOKEN` do Fluxio. |
+| `FLUXIO_SPACE_ID` | O número no endereço do espaço: em `#/e/3/quadro`, é `3`. |
+
+- Ligue num servidor só: um segundo, com outro banco, criaria os cards dele também.
+- Card editado, movido ou excluído não é recriado, nem depois de voltar a um backup.
+- Se o Fluxio estiver fora do ar, o que faltou entra depois. O motivo da falha fica no registro do servidor.
+- O token também abre as métricas do Fluxio: trate como senha. Para trocar, mude nos dois lados.
 
 ## Trocar a senha
 
